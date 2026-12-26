@@ -1,11 +1,10 @@
-# Inference / evaluation (vLLM). Install a vLLM build that matches your CUDA/torch.
-
-torch>=2.3.0,<2.7.0
-transformers>=4.45.0,<4.50.0
-vllm>=0.6.0,<0.8.0
-qwen-vl-utils>=0.0.8
-pillow>=10.0.0
-tqdm>=4.66.0
-numpy>=1.26.0,<2.2.0
-opencv-python-headless>=4.8.0
-matplotlib>=3.8.0
+# vLLM's CUDA build requires a matching PyTorch stack.
+torch==2.5.1
+torchvision==0.20.1
+transformers==4.49.0
+vllm==0.7.3
+qwen-vl-utils==0.0.10
+pillow>=10
+tqdm>=4.66
+numpy>=1.26,<2
+matplotlib>=3.8

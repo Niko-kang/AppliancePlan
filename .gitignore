@@ -36,3 +36,7 @@ venv/
 examples/exp_demo/**/model/
 examples/exp_demo/**/result/
 examples/exp_demo/**/log/
+
+# Local evaluation and test artifacts
+results/
+.pytest_cache/

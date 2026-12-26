@@ -1,3 +1,4 @@
+from src.model_type import qwen_model_type
 import os
 import torch
 from peft import LoraConfig, get_peft_model
@@ -6,10 +7,10 @@ from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2VLForConditiona
 from src.trainer import QwenDPOTrainer
 from src.dataset import make_dpo_data_module
 from src.params import DataArguments, ModelArguments, DPOArguments
-from train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3, safe_save_model_for_hf_trainer
+from src.train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3, safe_save_model_for_hf_trainer
 import pathlib
 from liger_kernel.transformers import apply_liger_kernel_to_qwen2_vl, apply_liger_kernel_to_qwen2_5_vl
-from monkey_patch_forward import replace_qwen2_5_with_mixed_modality_forward, replace_qwen_2_with_mixed_modality_forward
+from src.train.monkey_patch_forward import replace_qwen2_5_with_mixed_modality_forward, replace_qwen_2_with_mixed_modality_forward
 
 local_rank = None
 
@@ -27,7 +28,7 @@ def find_target_linear_names(model, num_lora_modules=-1, lora_namespan_exclude=[
             continue
         if isinstance(module, (linear_cls, embedding_cls)):
             lora_module_names.append(name)
-    
+
     if num_lora_modules > 0:
         lora_module_names = lora_module_names[-num_lora_modules:]
     if verbose:
@@ -44,7 +45,7 @@ def configure_vision_tower(model, training_args, compute_dtype, device):
 
     vision_model_params = model.visual.parameters()
     set_requires_grad(vision_model_params, not training_args.freeze_vision_tower)
-    
+
     # Handle merger specifically
     merger_params = model.visual.merger.parameters()
     set_requires_grad(merger_params, not training_args.freeze_merger)
@@ -62,22 +63,23 @@ def train():
 
     parser = HfArgumentParser(
         (ModelArguments, DataArguments, DPOArguments))
-    
+
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+    model_type = qwen_model_type(model_args.model_id)
     use_liger = training_args.use_liger
-    if "Qwen2.5" in model_args.model_id:
+    if model_type == "qwen2_5_vl":
         # It monkey patches the forward to handle mixed modality inputs.
         replace_qwen2_5_with_mixed_modality_forward(use_liger=use_liger)
-        # This is becuase mixed-modality training monkey-patches the model forward method.
+        # Keep the custom mixed-modality forward when enabling Liger.
         if use_liger:
             apply_liger_kernel_to_qwen2_5_vl(fused_linear_cross_entropy=False)
     else:
         # It monkey patches the forward to handle mixed modality inputs.
         replace_qwen_2_with_mixed_modality_forward(use_liger=use_liger)
-        # This is becuase mixed-modality training monkey-patches the model forward method.
+        # Keep the custom mixed-modality forward when enabling Liger.
         if use_liger:
             apply_liger_kernel_to_qwen2_vl(fused_linear_cross_entropy=False)
-    
+
 
     if training_args.lora_enable and not training_args.freeze_llm:
         raise ValueError("If `lora_enable` is True, `freeze_llm` must also be True.")
@@ -85,7 +87,7 @@ def train():
     if not training_args.lora_enable:
         assert not training_args.vision_lora, \
             "Error: training_args.lora_enable is not enabled, but training_args.vision_lora is enabled."
-        
+
     if training_args.vision_lora and not training_args.freeze_vision_tower:
         raise ValueError("If `vision_lora` is True, `freeze_vision_tower` must also be True.")
 
@@ -119,11 +121,11 @@ def train():
 
     ref_model = None
 
-    if "Qwen2.5" in model_args.model_id:
+    if model_type == "qwen2_5_vl":
         model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
             model_args.model_id,
             torch_dtype=compute_dtype,
-            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
             **bnb_model_from_pretrained_args
         )
 
@@ -131,7 +133,7 @@ def train():
             ref_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                 model_args.model_id,
                 torch_dtype=compute_dtype,
-                attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+                attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
                 **bnb_model_from_pretrained_args
             )
 
@@ -139,14 +141,14 @@ def train():
         model = Qwen2VLForConditionalGeneration.from_pretrained(
             model_args.model_id,
             torch_dtype=compute_dtype,
-            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
             **bnb_model_from_pretrained_args
         )
         if not training_args.lora_enable:
             ref_model = Qwen2VLForConditionalGeneration.from_pretrained(
                 model_args.model_id,
                 torch_dtype=compute_dtype,
-                attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+                attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
                 **bnb_model_from_pretrained_args
             )
 
@@ -159,7 +161,7 @@ def train():
         model.config.torch_dtype = (torch.float32 if training_args.fp16 else (torch.bfloat16 if training_args.bf16 else torch.float32))
         from peft import prepare_model_for_kbit_training
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=training_args.gradient_checkpointing, gradient_checkpointing_kwargs={"use_reentrant": True})
-    
+
     if training_args.gradient_checkpointing:
         model.enable_input_require_grads()
         training_args.gradient_checkpointing_kwargs = {"use_reentrant": True}
@@ -212,16 +214,16 @@ def train():
                     module = module.to(torch.bfloat16)
             if 'norm' in name:
                 module = module.to(torch.float32)
-            
+
             if 'lm_head' in name or 'embed_token' in name:
                 if hasattr(module, 'weight'):
                     if training_args.bf16 and module.weight.dtype == torch.float32:
                         module = module.to(torch.bfloat16)
 
-    dataset_module = make_dpo_data_module(model_id=model_args.model_id,
+    dataset_module = make_dpo_data_module(model_id=model_type,
                                               processor=processor,
                                               data_args=data_args)
-    
+
     training_args.padding_value = processor.tokenizer.pad_token_id
 
     trainer = QwenDPOTrainer(
@@ -242,7 +244,7 @@ def train():
     trainer.save_state()
 
     model.config.use_cache = True
-    
+
     if training_args.lora_enable:
         state_dict = get_peft_state_maybe_zero_3(
             model.named_parameters(), training_args.lora_bias

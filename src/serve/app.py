@@ -1,7 +1,6 @@
 import argparse
 from threading import Thread
 import gradio as gr
-from PIL import Image
 from src.utils import load_pretrained_model, get_model_name_from_path, disable_torch_init
 from transformers import TextIteratorStreamer
 from functools import partial
@@ -65,10 +64,10 @@ def bot_streaming(message, history, generation_args):
 
     prompt = processor.apply_chat_template(conversation, tokenize=False, add_generation_prompt=True)
     image_inputs, video_inputs = process_vision_info(conversation)
-    
-    inputs = processor(text=[prompt], images=image_inputs, videos=video_inputs, padding=True, return_tensors="pt").to(device) 
 
-    streamer = TextIteratorStreamer(processor.tokenizer, **{"skip_special_tokens": True, "skip_prompt": True, 'clean_up_tokenization_spaces':False,}) 
+    inputs = processor(text=[prompt], images=image_inputs, videos=video_inputs, padding=True, return_tensors="pt").to(device)
+
+    streamer = TextIteratorStreamer(processor.tokenizer, **{"skip_special_tokens": True, "skip_prompt": True, 'clean_up_tokenization_spaces':False,})
     generation_kwargs = dict(inputs, streamer=streamer, eos_token_id=processor.tokenizer.eos_token_id, **generation_args)
 
     thread = Thread(target=model.generate, kwargs=generation_kwargs)
@@ -84,18 +83,18 @@ def main(args):
     global processor, model, device
 
     device = args.device
-    
+
     disable_torch_init()
 
     use_flash_attn = True
-    
+
     model_name = get_model_name_from_path(args.model_path)
-    
+
     if args.disable_flash_attention:
         use_flash_attn = False
 
-    processor, model = load_pretrained_model(model_base = args.model_base, model_path = args.model_path, 
-                                                device_map=args.device, model_name=model_name, 
+    processor, model = load_pretrained_model(model_base = args.model_base, model_path = args.model_path,
+                                                device_map=args.device, model_name=model_name,
                                                 load_4bit=args.load_4bit, load_8bit=args.load_8bit,
                                                 device=args.device, use_flash_attn=use_flash_attn
     )
@@ -103,14 +102,14 @@ def main(args):
     chatbot = gr.Chatbot(scale=2)
     chat_input = gr.MultimodalTextbox(interactive=True, file_types=["image", "video"], placeholder="Enter message or upload file...",
                                   show_label=False)
-    
+
     generation_args = {
         "max_new_tokens": args.max_new_tokens,
         "temperature": args.temperature,
         "do_sample": True if args.temperature > 0 else False,
         "repetition_penalty": args.repetition_penalty,
     }
-    
+
     bot_streaming_with_args = partial(bot_streaming, generation_args=generation_args)
 
     with gr.Blocks(fill_height=True) as demo:

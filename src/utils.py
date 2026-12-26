@@ -4,7 +4,10 @@ import torch
 from transformers import BitsAndBytesConfig, Qwen2VLForConditionalGeneration, AutoProcessor, AutoConfig, Qwen2_5_VLForConditionalGeneration
 import warnings
 import os
-import json
+if __package__:
+    from .model_type import qwen_model_type
+else:
+    from model_type import qwen_model_type
 import importlib
 import inspect
 from types import ModuleType
@@ -18,13 +21,13 @@ def disable_torch_init():
     setattr(torch.nn.LayerNorm, "reset_parameters", lambda self: None)
 
 # This code is borrowed from LLaVA
-def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, load_4bit=False, 
+def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, load_4bit=False,
                           device_map="auto", device="cuda", use_flash_attn=False, **kwargs):
-    kwargs = {"device_map": device_map}
-    
+    kwargs["device_map"] = device_map
+
     if device != "cuda":
         kwargs['device_map'] = {"":device}
-    
+
     if load_8bit:
         kwargs['load_in_8bit'] = True
     elif load_4bit:
@@ -48,7 +51,7 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
             del lora_cfg_pretrained.quantization_config
         processor = AutoProcessor.from_pretrained(model_base)
         print('Loading Qwen2-VL from base model...')
-        if "Qwen2.5" in model_base:
+        if qwen_model_type(model_base) == "qwen2_5_vl":
             model = Qwen2_5_VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, config=lora_cfg_pretrained, **kwargs)
         else:
             model = Qwen2VLForConditionalGeneration.from_pretrained(model_base, low_cpu_mem_usage=True, config=lora_cfg_pretrained, **kwargs)
@@ -63,7 +66,7 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
         if any(k.startswith('model.model.') for k in non_lora_trainables):
             non_lora_trainables = {(k[6:] if k.startswith('model.') else k): v for k, v in non_lora_trainables.items()}
         model.load_state_dict(non_lora_trainables, strict=False)
-    
+
         print('Loading LoRA weights...')
         model = PeftModel.from_pretrained(model, model_path)
 
@@ -74,11 +77,7 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
 
     else:
         print(f"Loading model from {model_path} as a standard model. Adapter files were not found, so it can't be merged")
-        config_path = Path(model_path) / 'config.json'
-        with open(config_path, 'r') as f:
-            config = json.load(f)
-
-        if "Qwen2_5" in config["architectures"][0]:
+        if qwen_model_type(model_path) == "qwen2_5_vl":
             processor = AutoProcessor.from_pretrained(model_path)
             model = Qwen2_5_VLForConditionalGeneration.from_pretrained(model_path, low_cpu_mem_usage=True, **kwargs)
 
@@ -91,10 +90,10 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
 def is_lora_model(model_path: str | Path) -> bool:
     """
     Check if a model directory contains LoRA adapter files.
-    
+
     Args:
         model_path: Path to the model directory
-        
+
     Returns:
         bool: True if the directory contains LoRA adapter files
     """
@@ -108,7 +107,7 @@ def get_model_name_from_path(model_path):
         return model_paths[-2] + "_" + model_paths[-1]
     else:
         return model_paths[-1]
-    
+
 def load_reward_funcs(
     module_path: str = "train.reward_funcs",
     *,
@@ -118,7 +117,7 @@ def load_reward_funcs(
 ) -> List[Callable]:
 
     mod: ModuleType = importlib.import_module(module_path)
-    
+
     members = inspect.getmembers(mod, predicate=obj_pred)
 
     reward_funcs = [(n, o) for n, o in members if name_pred(n)]

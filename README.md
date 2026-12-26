@@ -1,124 +1,155 @@
+<div align="center">
+
 # AppliancePlan
 
-Official code for the ACM MM ’26 paper:
+### Scaling Manual-Grounded Appliance Manipulation with Data Synthesis and Unified Planning
 
-> **Scaling Manual-Grounded Appliance Manipulation with Data Synthesis and Unified Planning**  
-> Yuxing Long\*, Lei Kang\*, Ziyan Yu, Yuzheng Gao, Bin Cheng, Jiyao Zhang, Xiaoqi Li, Haolin Yang, Dongjiang Li, Hui Shen, Hao Dong†  
-> [ACM DL](https://doi.org/10.1145/3767308.3836196) · PDF: [`docs/paper/AppliancePlan_MM26.pdf`](docs/paper/AppliancePlan_MM26.pdf)
+**ACM Multimedia 2026**
 
-This repository releases the **training & evaluation stack** used to build **AppliancePlan** on the **UseAppliance** data synthesized by **MAGE** (manual-grounded appliance data generation with Hierarchical Appliance Graphs).
+Yuxing Long<sup>*</sup>, Lei Kang<sup>*</sup>, Ziyan Yu, Yuzheng Gao, Bin Cheng, Jiyao Zhang,  
+Xiaoqi Li, Haolin Yang, Dongjiang Li, Hui Shen, Hao Dong<sup>†</sup>
 
-| Paper concept | What we release |
-|---------------|-----------------|
-| **MAGE** data pipeline outputs | Training JSON + images (HF Dataset) |
-| **AppliancePlan** | Fine-tuned VLM weights (HF Model) + train/eval code |
-| **RealAppliance-Bench**-style tasks | Eval scripts: plan / bbox / keypage / close-loop |
+<sup>*</sup> Equal contribution &nbsp; · &nbsp; <sup>†</sup> Corresponding author
 
-\* Equal contribution. † Corresponding author (`hao.dong@pku.edu.cn`).
+[**Project & videos**](https://niko-kang.github.io/UseAppliance/) · [**Paper**](https://arxiv.org/abs/2608.15863) · [**ACM**](https://doi.org/10.1145/3767308.3836196) · [**PDF**](docs/paper/AppliancePlan_MM26.pdf) · [**Weights**](https://huggingface.co/NikolaKang/AppliancePlan) · [**Dataset**](https://huggingface.co/datasets/NikolaKang/UseAppliance)
 
-License: [Apache-2.0](LICENSE) (code). See the paper for CC BY 4.0 terms on the article itself.
+</div>
 
-## Repository layout
+How can a robot use an unfamiliar appliance by reading its manual? **AppliancePlan** takes manual pages, visual observations and a task instruction as input. A single Qwen2.5-VL-7B model locates controls, predicts a sequence of actions and adjusts the next action when the observed state differs from the plan.
 
-```text
-AppliancePlan/     # this repo → GitHub
-  src/                        # SFT / DPO / GRPO training
-  eval/                       # plan, bbox, keypage, close-loop evaluation
-  scripts/train_flywheel.sh   # train → eval loop (optional multi-round)
-  optional/data_enhancement/  # between-round train-set expansion (off by default)
-  docs/                       # environment + paper PDF
-  examples/                   # tiny format demos
+![AppliancePlan model inputs, training objectives and action predictions](https://raw.githubusercontent.com/Niko-kang/UseAppliance/48fc982c3c2fa1aa369c95cfcd1b55311c96ac77/assets/figures/fig4-applianceplan.png)
 
-../AppliancePlan-Model/    # local mirror of HF model
-../UseAppliance/           # local mirror of HF dataset
-```
+**MAGE** builds a hierarchical graph of appliance parts, states and actions from each manual. The resulting **UseAppliance** dataset covers 22 categories with more than 89,000 part boxes, 53,000 task–plan pairs and 33,000 recovery steps. This repository contains the training and offline evaluation code, format examples and tests. The MAGE collection pipeline, benchmark splits and robot controller are separate from this release.
 
-**Hugging Face**
+[Quick start](#quick-start) · [Data and weights](#data-and-weights) · [Evaluation](#evaluation) · [Training](#training) · [Citation](#citation)
 
-| Asset | URL |
-|-------|-----|
-| Model | https://huggingface.co/NikolaKang/AppliancePlan |
-| Dataset | https://huggingface.co/datasets/NikolaKang/UseAppliance |
+## Results
 
-## Tasks (aligned with the paper)
+Selected results from [Section 6 of the paper](https://arxiv.org/html/2608.15863v1). All values are percentages. The training set and RealAppliance-Bench are disjoint.
 
-1. **Part grounding (bbox)** — localize appliance parts from manuals / observations  
-2. **Open-loop planning** — long-horizon atomic-action plans grounded on manuals  
-3. **Key-page / auxiliary** — keypage & related judgments used in training  
-4. **Closed-loop adjustment** — revise plans under disturbances / state feedback  
+| Evaluation | Metric | AppliancePlan | Comparison |
+| --- | --- | ---: | ---: |
+| Part grounding | IoU / mAP@0.5 | **22.96 / 22.24** | 10.60 / 12.10 (ApBot) |
+| Open-loop planning | Task completion / success | **47.86 / 31.36** | 4.36 / 2.68 (best baseline) |
+| Closed-loop adjustment | Step-wise success | **37.12** | 31.73 (Gemini 2.5 Pro) |
+| Sequential planning and adjustment | Task completion / success | **44.59 / 28.07** | 5.84 / 4.08 (Qwen3-VL 235B Instruct) |
+| Real robot, six appliances | Task completion / success | **49.87 / 40.00** | 19.35 / 3.33 (GPT-5) |
 
-Default flywheel setting for release: `MAX_ITERATIONS=1`, `ENABLE_DATA_ENHANCEMENT=0`  
-(multi-round + pool sampling remain available for research reproduction).
+The offline scripts score predictions against supplied annotations. Sequential evaluation also requires online state feedback. The real-robot results come from 10 tasks per appliance on physical hardware.
 
 ## Quick start
 
-### 1) Environment
-
-See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md).
+Use Python 3.11. The following check uses the standard library and the three bundled training examples.
 
 ```bash
-conda create -n flywheel-train python=3.11 -y && conda activate flywheel-train
-pip install -r requirements-train.txt   # install a CUDA-matched torch wheel first if needed
-
-conda create -n flywheel-infer python=3.11 -y && conda activate flywheel-infer
-pip install -r requirements-infer.txt
+git clone https://github.com/Niko-kang/AppliancePlan.git
+cd AppliancePlan
+export REPO_ROOT="$PWD"
+export WORK_ROOT="$(dirname "$REPO_ROOT")/Flywheel_Train"
+python tools/merge_train_data.py --input_dir examples --output_file "$WORK_ROOT/examples.json"
 ```
 
-### 2) Model & training data
+Expect `3 files -> 3 samples`. The example images are placeholders. See the [annotation guide](examples/DATA_FORMAT.md) for the reference format expected by each evaluator.
+
+To run the CPU regression tests, install the small test dependencies. The tests simulate model generation and the DeepSpeed launcher.
 
 ```bash
-# download (or use local mirrors under 开源数据/)
-hf download NikolaKang/AppliancePlan --local-dir ./AppliancePlan-Model
-hf download NikolaKang/UseAppliance --repo-type dataset --local-dir ./UseAppliance
-cd UseAppliance && tar -xf images.tar   # creates images/
-
-export MODEL_PATH=./AppliancePlan-Model
-export IMAGE_PATH=./UseAppliance
-# annotations: $IMAGE_PATH/Train_data
-# images:      $IMAGE_PATH/images/...  (JSON paths are relative to IMAGE_PATH)
+python -m pip install numpy pillow tqdm
+python -m unittest discover -s tests -v
 ```
 
-### 3) Train → eval
+## Data and weights
 
-Edit `CONFIGURATIONS` in `scripts/train_flywheel.sh`, then:
+| Resource | Use | Access |
+| --- | --- | --- |
+| [AppliancePlan](https://huggingface.co/NikolaKang/AppliancePlan) | Evaluate the fine-tuned checkpoint | Download with a Hub account that has access |
+| [UseAppliance](https://huggingface.co/datasets/NikolaKang/UseAppliance) | Train on manual pages and task annotations | Private dataset, authorization required |
+| [Qwen2.5-VL-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct) | Initialize supervised fine-tuning | Base model terms apply |
+
+From the repository root, set the following paths. If you already have local copies, point the variables to them and skip the corresponding downloads.
 
 ```bash
-export MODEL_PATH=/home/jd/下载/开源数据/AppliancePlan-Model   # or a base Qwen2.5-VL
-export IMAGE_PATH=/home/jd/下载/开源数据/UseAppliance
-export ROOT_PATH=$IMAGE_PATH
-export WORK_ROOT=/tmp/Flywheel_Train
-export MAX_ITERATIONS=1
-export ENABLE_DATA_ENHANCEMENT=0
-
-bash scripts/train_flywheel.sh
+export MODEL_PATH="$(dirname "$REPO_ROOT")/AppliancePlan-Model"
+export IMAGE_PATH="$(dirname "$REPO_ROOT")/UseAppliance"
 ```
 
-Tune `GLOBAL_BATCH_SIZE` / `NUM_DEVICES` inside the script for your GPUs.
-
-### 4) Eval only
+With the [Hugging Face CLI](https://huggingface.co/docs/huggingface_hub/guides/cli) installed, use an authorized account. Download only the resources you need.
 
 ```bash
-bash scripts/run_all_evals_single_node.sh \
-  --model_path "$MODEL_PATH" \
-  --root_path  "$IMAGE_PATH" \
-  --out_dir    /path/to/eval_out \
-  --plan_data  /path/to/plan_test \
-  --bbox_data  /path/to/bbox_test \
-  --keypage_data /path/to/keypage_test \
-  --close_loop_data /path/to/close_loop_test
+hf auth login
+hf download NikolaKang/AppliancePlan --local-dir "$MODEL_PATH"
+hf download NikolaKang/UseAppliance --repo-type dataset --local-dir "$IMAGE_PATH"
+tar -xf "$IMAGE_PATH/images.tar" -C "$IMAGE_PATH"
 ```
 
-### 5) Merge JSON (no GPU)
+Check that the training annotations are under `$IMAGE_PATH/Train_data` and that relative image paths resolve under `$IMAGE_PATH`. Provide held-out task annotations separately for benchmark evaluation.
+
+## Evaluation
+
+Use a Linux machine with NVIDIA GPUs. Each worker loads one copy of the model. Use separate environments for inference and training. See [environment and distributed setup](docs/ENVIRONMENT.md) for details.
 
 ```bash
-python tools/merge_train_data.py \
-  --input_dir "$IMAGE_PATH/Train_data" \
-  --output_file /tmp/useappliance_train.json
+conda create -n flywheel-infer python=3.11 -y
+conda activate flywheel-infer
+python -m pip install -r requirements-infer.txt
+export INFER_PYTHON="$(command -v python)"
 ```
+
+Point `EVAL_ROOT` to your held-out annotations. Pass only the tasks you have prepared. Use a fresh output directory for each run.
+
+```bash
+export EVAL_ROOT=/path/to/held-out
+export EVAL_OUT="$WORK_ROOT/eval/$(date +%Y%m%d-%H%M%S)"
+CUDA_VISIBLE_DEVICES=0 bash scripts/run_all_evals_single_node.sh \
+  --model_path "$MODEL_PATH" --root_path "$IMAGE_PATH" --out_dir "$EVAL_OUT" \
+  --plan_data "$EVAL_ROOT/plan_test" --bbox_data "$EVAL_ROOT/bbox_test" \
+  --keypage_data "$EVAL_ROOT/keypage_test" --close_loop_data "$EVAL_ROOT/close_loop_test"
+```
+
+| Output directory | Evaluator | What to inspect |
+| --- | --- | --- |
+| `plan/` | [Open-loop planning](eval/test.py) | Exact plan match and correct prefix length divided by reference length |
+| `bbox/` | [Part grounding](eval/test_bbox.py) | IoU, center distance, point hits and overlays |
+| `keypage/` | [Manual page classification](eval/test_keypage.py) | Accuracy, precision, recall, F1 and confusion matrix |
+| `close_loop/` | [Closed-loop adjustment](eval/test_close_loop.py) | First predicted action against a corrective action reference |
+
+Each task writes prediction shards, a merged JSONL file and a text report. Grounding reports distinguish valid box pairs from unscored samples. The fraction of boxes at IoU ≥ 0.5 is a threshold hit rate, distinct from the paper's mAP. The key-page evaluator is an auxiliary diagnostic.
+
+## Training
+
+The paper reports 96 H200 GPU-hours with a frozen vision encoder, global batch size 512, learning rate 1e-5, cosine decay, BF16 and DeepSpeed ZeRO-3. The launcher trains the language model and vision-language merger. It defaults to one epoch and one round. See [training configuration](docs/ENVIRONMENT.md#training-configuration) for overrides.
+
+```bash
+conda create -n flywheel-train python=3.11 -y
+conda activate flywheel-train
+python -m pip install -r requirements-train.txt
+python -c "import src.train.train_sft"
+```
+
+Prepare disjoint training and validation splits. The following **development split** holds out 5% of the downloaded training samples. Use your established split for a controlled comparison. Keep RealAppliance-Bench separate from both directories.
+
+```bash
+export EXP_NAME=demo-exp
+export RUN_DIR="$WORK_ROOT/$EXP_NAME/iteration_0"
+python tools/merge_train_data.py --input_dir "$IMAGE_PATH/Train_data" \
+  --output_file "$WORK_ROOT/$EXP_NAME/source.json"
+python eval/split_train_data.py --input_file "$WORK_ROOT/$EXP_NAME/source.json" \
+  --train_output "$RUN_DIR/Train_data/train.json" \
+  --test_output "$RUN_DIR/Test_data/validation.json" --test_ratio 0.05 --seed 42
+```
+
+Launch from the repository root. This command starts from the base model and keeps the evaluation checkpoint path unchanged in the parent shell.
+
+```bash
+MODEL_PATH=Qwen/Qwen2.5-VL-7B-Instruct bash scripts/train_flywheel.sh
+cat "$RUN_DIR/selected_checkpoint.txt"
+```
+
+The launcher saves checkpoints under `$RUN_DIR/model` and logs under `$RUN_DIR/log`. Optional task directories trigger evaluation with `INFER_PYTHON`. [Between-round sampling](optional/data_enhancement/README.md) is disabled by default. The supervised path above is the release recipe. The DPO and GRPO modules are experimental.
 
 ## Citation
 
-If you use this code, model, or data, please cite:
+If you use AppliancePlan or UseAppliance in your research, please cite the paper.
 
 ```bibtex
 @inproceedings{long2026applianceplan,
@@ -135,7 +166,8 @@ If you use this code, model, or data, please cite:
 }
 ```
 
-## Acknowledgements
+## Acknowledgments and license
 
-Built on Qwen2.5-VL and the broader open-source VLM / DeepSpeed / vLLM ecosystem.  
-RealAppliance-Bench and related digital assets are described in the paper and prior work.
+This work builds on [Qwen2.5-VL](https://github.com/QwenLM/Qwen2.5-VL), [Transformers](https://github.com/huggingface/transformers), [DeepSpeed](https://github.com/deepspeedai/DeepSpeed) and [vLLM](https://github.com/vllm-project/vllm). We thank the RealAppliance-Bench authors for the benchmark.
+
+The code is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution. The paper, datasets, model weights and third-party components retain their own terms.

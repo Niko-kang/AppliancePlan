@@ -30,7 +30,8 @@ class DPODataset(Dataset):
     ):
         super(DPODataset, self).__init__()
         if isinstance(data_path, str):
-            list_data_dict = json.load(open(data_path, "r"))
+            with open(data_path, encoding="utf-8") as f:
+                list_data_dict = json.load(f)
         else:
             list_data_dict = data_path
 
@@ -51,7 +52,7 @@ class DPODataset(Dataset):
 
     def __len__(self):
         return len(self.list_data_dict)
-    
+
     def __getitem__(self, i) -> Dict[str, torch.Tensor]:
         sources = self.list_data_dict[i]
 
@@ -62,7 +63,7 @@ class DPODataset(Dataset):
             videos = None
             grid_key = "image_grid_thw"
             pixel_key = "pixel_values"
-            
+
             image_files = sources["image"]
             image_folder = self.data_args.image_folder
 
@@ -70,11 +71,10 @@ class DPODataset(Dataset):
                 image_files = [image_files]
 
             images = []
-            
+
             for image_file in image_files:
-                if not os.path.exists(image_file):
-                    if not image_file.startswith("http"):
-                        image_file = os.path.join(image_folder, image_file)
+                if not image_file.startswith(("http://", "https://")):
+                    image_file = os.path.join(image_folder or "", image_file)
                 images.append(get_image_info(image_file, self.image_min_pixel, self.image_max_pixel, self.image_resized_w, self.image_resized_h))
 
         elif "video" in sources:
@@ -91,9 +91,8 @@ class DPODataset(Dataset):
 
             videos = []
             for video_file in video_files:
-                if not os.path.exists(video_file):
-                    if not video_file.startswith("http"):
-                        video_file = os.path.join(video_folder, video_file)
+                if not video_file.startswith(("http://", "https://")):
+                    video_file = os.path.join(video_folder or "", video_file)
                 video_input, video_kwargs = get_video_info(video_file, self.video_min_pixel, self.video_max_pixel, self.video_resized_w, self.video_resized_h, self.data_args.fps)
                 videos.append(video_input)
         else:
@@ -102,7 +101,7 @@ class DPODataset(Dataset):
             images=None
             videos=None
 
-        all_input_ids = [] 
+        all_input_ids = []
         all_rejected = []
         all_chosen =[]
         all_pixel_values = []
@@ -111,8 +110,8 @@ class DPODataset(Dataset):
 
         if len(SYSTEM_MESSAGE) > 0:
             system_message = f"{DEFAULT_IM_START_TOKEN}system\n{SYSTEM_MESSAGE}{DEFAULT_IM_END_TOKEN}\n"
-            system_message_input_ids = processor.tokenizer(system_message, add_special_tokens=False, return_tensors='pt')['input_ids'] 
-            
+            system_message_input_ids = processor.tokenizer(system_message, add_special_tokens=False, return_tensors='pt')['input_ids']
+
             all_input_ids.append(system_message_input_ids.squeeze(0))
 
         user_prompt = replace_image_tokens(sources["prompt"], is_video=is_video)
@@ -129,7 +128,7 @@ class DPODataset(Dataset):
             all_pixel_values.append(inputs[pixel_key])
             all_image_grid_thw.append(inputs[grid_key])
         elif DEFAULT_VIDEO_TOKEN in user_input:
-            if "Qwen2.5" in self.model_id:
+            if self.model_id == "qwen2_5_vl":
                 inputs = processor(text=[user_input], images=images, videos=videos, padding=False, do_resize=False, return_tensors='pt', **video_kwargs)
                 all_second_gird.extend(inputs["second_per_grid_ts"])
             else:
@@ -152,7 +151,7 @@ class DPODataset(Dataset):
         input_ids = torch.cat(all_input_ids, dim=0).to(torch.long)
         chosen = torch.cat(all_chosen, dim=0).to(torch.long)
         rejected = torch.cat(all_rejected, dim=0).to(torch.long)
-        
+
         data_dict = dict(
             prompt_input_ids=input_ids,
             chosen_input_ids=chosen,
@@ -164,13 +163,13 @@ class DPODataset(Dataset):
             image_thw = torch.cat(all_image_grid_thw, dim=0)
             data_dict[pixel_key] = pixel_values
             data_dict[grid_key] = image_thw
-        
+
         if len(all_second_gird) > 0:
             second_gird = all_second_gird
             data_dict["second_per_grid_ts"] = second_gird
 
         return data_dict
-    
+
 class DataCollatorForDPODataset(object):
     """Collate examples for DPO fine-tuning."""
 
@@ -195,7 +194,7 @@ class DataCollatorForDPODataset(object):
             elif "pixel_values" in keys:
                 batch_pixel_values.append(example["pixel_values"])
                 batch_image_thw.append(example["image_grid_thw"])
-            
+
             batch_input_ids.append(example["prompt_input_ids"])
             batch_chosen_ids.append(example["chosen_input_ids"])
             batch_rejected_ids.append(example["rejected_input_ids"])
@@ -240,7 +239,7 @@ class DataCollatorForDPODataset(object):
             data_dict["second_per_grid_ts"] = batch_second_per_grid_ts
 
         return data_dict
-    
+
 def make_dpo_data_module(model_id, processor, data_args):
     """Make dataset and collator for DPO fine-tuning."""
     dpo_dataset = DPODataset(

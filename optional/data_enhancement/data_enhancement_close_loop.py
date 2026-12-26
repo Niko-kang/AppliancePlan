@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""
-闭环数据增强脚本：根据测评结果决定是否追加增强数据
-逻辑：
-1. 读取结果目录下最新的 merged_close_loop*.txt（或子目录递归查找）
-2. 解析 "Exact Match Accuracy" 指标
-3. 若低于阈值，则从 data_enhancement_close_loop/ 中每个 JSON 随机抽取一半样本
-"""
-import os
-import sys
+"""Sample additional closed-loop examples based on action accuracy."""
 import json
-import random
 import logging
+import os
+import random
+import sys
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
@@ -27,13 +21,13 @@ SUMMARY_OUTPUT_TEMPLATE = "enhancement_close_loop_summary_iter_{iteration}.json"
 
 def usage():
     print(
-        "用法: python data_enhancement_close_loop.py <config_dir> <new_data_dir> <result_dir> <iteration>"
+        "Usage: python data_enhancement_close_loop.py <config_dir> <new_data_dir> <result_dir> <iteration>"
     )
-    print("参数说明:")
-    print("  config_dir: 配置目录的绝对路径（通常为 ITERATION_DIR/log）")
-    print("  new_data_dir: 新训练数据目录的绝对路径")
-    print("  result_dir: 测评结果目录的绝对路径")
-    print("  iteration: 当前迭代次数")
+    print("Arguments")
+    print("  config_dir: log directory for this iteration")
+    print("  new_data_dir: output directory for additional training data")
+    print("  result_dir: evaluation output directory")
+    print("  iteration: current round")
 
 
 def resolve_iteration_dir(config_dir: Path) -> Path:
@@ -61,10 +55,10 @@ def parse_exact_match(summary_file: Path):
                     try:
                         return float(line.split(":")[1].strip())
                     except (IndexError, ValueError):
-                        logger.warning(f"解析 Exact Match 失败: {line}")
+                        logger.warning(f"Cannot parse exact match: {line}")
                         return None
     except Exception as exc:
-        logger.warning(f"读取 {summary_file} 失败: {exc}")
+        logger.warning(f"Cannot read {summary_file}: {exc}")
     return None
 
 
@@ -73,7 +67,7 @@ def collect_random_samples(enhancement_dir: Path):
     collected = []
 
     if not enhancement_dir.exists():
-        logger.warning(f"数据增强目录不存在: {enhancement_dir}")
+        logger.warning(f"Missing augmentation pool: {enhancement_dir}")
         return collected
 
     json_files = [
@@ -83,11 +77,11 @@ def collect_random_samples(enhancement_dir: Path):
     ]
 
     if not json_files:
-        logger.warning(f"在 {enhancement_dir} 中未找到 JSON 文件")
+        logger.warning(f"No JSON files in {enhancement_dir}")
         return collected
 
     logger.info(
-        f"准备从 {len(json_files)} 个增强文件中随机提取 {int(SAMPLE_RATIO * 100)}% 样本"
+        f"Sampling from {len(json_files)} files at {int(SAMPLE_RATIO * 100)}% per file"
     )
 
     for json_file in json_files:
@@ -107,20 +101,20 @@ def collect_random_samples(enhancement_dir: Path):
                 )
                 collected.extend(subset)
                 logger.info(
-                    f"文件 {json_file.name}: 总样本 {len(content)}，随机提取 {len(subset)} 条"
+                    f"{json_file.name}: {len(content)} samples, selected {len(subset)}"
                 )
         except json.JSONDecodeError as exc:
-            logger.warning(f"解析 JSON 失败 {json_file.name}: {exc}")
+            logger.warning(f"Invalid JSON in {json_file.name}: {exc}")
         except Exception as exc:
-            logger.error(f"处理文件 {json_file.name} 时出错: {exc}")
+            logger.error(f"Cannot process {json_file.name}: {exc}")
 
-    logger.info(f"增强数据提取完成，共收集 {len(collected)} 条样本")
+    logger.info(f"Collected {len(collected)} additional samples")
     return collected
 
 
 def save_enhanced_data(samples, new_data_dir: Path, iteration: int):
     if not samples:
-        logger.warning("没有采样到任何增强数据，跳过保存")
+        logger.warning("No samples selected, skipping output")
         return None, 0
 
     new_data_dir.mkdir(parents=True, exist_ok=True)
@@ -128,7 +122,7 @@ def save_enhanced_data(samples, new_data_dir: Path, iteration: int):
     with output_path.open("w", encoding="utf-8") as f:
         json.dump(samples, f, ensure_ascii=False, indent=2)
 
-    logger.info(f"生成了 {len(samples)} 条增强样本，保存到: {output_path}")
+    logger.info(f"Saved {len(samples)} additional samples to {output_path}")
     return output_path, len(samples)
 
 
@@ -151,7 +145,7 @@ def save_summary(
     with summary_output.open("w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
-    logger.info(f"数据增强汇总报告保存到: {summary_output}")
+    logger.info(f"Augmentation report saved to {summary_output}")
 
 
 def main():
@@ -164,43 +158,43 @@ def main():
     result_dir = Path(sys.argv[3])
     iteration = int(sys.argv[4])
 
-    logger.info("Close Loop 数据增强开始:")
-    logger.info(f"  配置目录: {config_dir}")
-    logger.info(f"  新数据目录: {new_data_dir}")
-    logger.info(f"  结果目录: {result_dir}")
-    logger.info(f"  迭代次数: {iteration}")
+    logger.info("Closed-loop augmentation")
+    logger.info(f"  Configuration: {config_dir}")
+    logger.info(f"  Output directory: {new_data_dir}")
+    logger.info(f"  Results: {result_dir}")
+    logger.info(f"  Iteration: {iteration}")
 
     iteration_dir = resolve_iteration_dir(config_dir)
     enhancement_dir = iteration_dir / "data_enhancement_close_loop"
 
     summary_file = find_latest_summary(result_dir)
     if not summary_file:
-        logger.warning("未找到 merged_close_loop*.txt，跳过数据增强")
+        logger.warning("Missing merged_close_loop*.txt, skipping augmentation")
         return
 
-    logger.info(f"使用汇总报告: {summary_file}")
+    logger.info(f"Using report {summary_file}")
 
     exact_match = parse_exact_match(summary_file)
     if exact_match is None:
-        logger.warning("无法解析 Exact Match Accuracy，跳过数据增强")
+        logger.warning("Cannot parse Exact Match Accuracy, skipping augmentation")
         return
 
-    logger.info(f"整体 Exact Match Accuracy: {exact_match:.4f}")
+    logger.info(f"Overall exact match: {exact_match:.4f}")
 
     if exact_match >= EXACT_THRESHOLD:
-        logger.info(f"Exact Match ≥ {EXACT_THRESHOLD:.2f}，本轮无需追加增强数据")
+        logger.info(f"Exact match reached {EXACT_THRESHOLD:.2f}, skipping augmentation")
         return
 
     samples = collect_random_samples(enhancement_dir)
     if not samples:
-        logger.warning("未能收集到任何增强样本")
+        logger.warning("No additional samples available")
         return
 
     output_path, sample_count = save_enhanced_data(samples, new_data_dir, iteration)
     if output_path:
         save_summary(summary_file, iteration, exact_match, sample_count, output_path)
 
-    logger.info("Close Loop 数据增强完成")
+    logger.info("Closed-loop augmentation complete")
 
 
 if __name__ == "__main__":

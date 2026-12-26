@@ -3,7 +3,6 @@ from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLCausalL
 import torch
 from typing import Optional, List, Union, Tuple
 from torch.nn import CrossEntropyLoss
-import numpy as np
 import transformers.models.qwen2_vl.modeling_qwen2_vl
 import transformers.models.qwen2_5_vl.modeling_qwen2_5_vl
 from liger_kernel.transformers.fused_linear_cross_entropy import (
@@ -42,7 +41,7 @@ def qwen_2_mixed_modality_forward_with_flce(
     cache_position: Optional[torch.LongTensor] = None,
     second_per_grid_ts: Optional[torch.Tensor] = None,
 ):
-    
+
     output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
     output_hidden_states = (
         output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
@@ -57,7 +56,7 @@ def qwen_2_mixed_modality_forward_with_flce(
             # Create dummy pixel_values and grid_thw for avoiding deepspeed error.
             dummy_pixel = torch.zeros(784, 1176).to(self.visual.get_device())
             dummy_grid = torch.tensor([[1, 28, 28]]).to(self.visual.get_device())
-            
+
             dummy_pixel = dummy_pixel.type(self.visual.get_dtype())
             image_embeds = self.visual(dummy_pixel, grid_thw=dummy_grid)
             # Operates as maksed_scatter for the image tokens
@@ -199,7 +198,7 @@ def qwen_2_mixed_modality_forward(
     cache_position: Optional[torch.LongTensor] = None,
     second_per_grid_ts: Optional[torch.Tensor] = None,
 ):
-    
+
     output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
     output_hidden_states = (
         output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
@@ -214,7 +213,7 @@ def qwen_2_mixed_modality_forward(
             # Create dummy pixel_values and grid_thw for avoiding deepspeed error.
             dummy_pixel = torch.zeros(784, 1176).to(self.visual.get_device())
             dummy_grid = torch.tensor([[1, 28, 28]]).to(self.visual.get_device())
-            
+
             dummy_pixel = dummy_pixel.type(self.visual.get_dtype())
             image_embeds = self.visual(dummy_pixel, grid_thw=dummy_grid)
             # Operates as maksed_scatter for the image tokens
@@ -352,20 +351,20 @@ def qwen2_5_mixed_modality_forward_with_flce(
 
     if inputs_embeds is None:
         inputs_embeds = self.model.embed_tokens(input_ids)
-    
+
         # Pass dummy image and dummy grid to the visual model to avoid deepspeed error.
         if pixel_values is None and pixel_values_videos is None:
             # Create dummy pixel_values and grid_thw for avoiding deepspeed error.
             dummy_pixel = torch.zeros(784, 1176).to(self.visual.device)
             dummy_grid = torch.tensor([[1, 28, 28]]).to(self.visual.device)
-            
+
             dummy_pixel = dummy_pixel.type(self.visual.dtype)
             image_embeds = self.visual(dummy_pixel, grid_thw=dummy_grid)
             # Operates as maksed_scatter for the image tokens
             # However the values are all zeros so it dosen't affect the embeddings.
             # This could avoid deepspeed error when some batch only has texts.
             inputs_embeds += image_embeds.mean() * 0
-            
+
         if pixel_values is not None:
             pixel_values = pixel_values.type(self.visual.dtype)
             image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)
@@ -446,7 +445,7 @@ def qwen2_5_mixed_modality_forward_with_flce(
     )
 
     hidden_states = outputs[0]
-    
+
     loss = None
     logits = None
 
@@ -520,20 +519,20 @@ def qwen2_5_mixed_modality_forward(
 
     if inputs_embeds is None:
         inputs_embeds = self.model.embed_tokens(input_ids)
-    
+
         # Pass dummy image and dummy grid to the visual model to avoid deepspeed error.
         if pixel_values is None and pixel_values_videos is None:
             # Create dummy pixel_values and grid_thw for avoiding deepspeed error.
             dummy_pixel = torch.zeros(784, 1176).to(self.visual.device)
             dummy_grid = torch.tensor([[1, 28, 28]]).to(self.visual.device)
-            
+
             dummy_pixel = dummy_pixel.type(self.visual.dtype)
             image_embeds = self.visual(dummy_pixel, grid_thw=dummy_grid)
             # Operates as maksed_scatter for the image tokens
             # However the values are all zeros so it dosen't affect the embeddings.
             # This could avoid deepspeed error when some batch only has texts.
             inputs_embeds += image_embeds.mean() * 0
-            
+
         if pixel_values is not None:
             pixel_values = pixel_values.type(self.visual.dtype)
             image_embeds = self.visual(pixel_values, grid_thw=image_grid_thw)

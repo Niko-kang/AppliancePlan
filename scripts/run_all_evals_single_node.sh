@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Single-node (8-GPU) one-shot evaluation runner:
+# Single-node one-shot evaluation runner:
 #   open-loop(plan) + close-loop + bbox + keypage
 #
 # It runs each test script into its own subdirectory under OUT_DIR, then
-# runs aggregate_eval_results.py to produce merged files / summary reports.
+# uses aggregate_eval_results.py to produce merged files / summary reports.
 #
 # Example:
 #   bash run_all_evals_single_node.sh \
@@ -32,8 +32,8 @@ Usage:
 
 Notes:
   - Each *_data must be a directory containing test files expected by the corresponding test_*.py.
-  - Missing/empty data dirs are skipped (with a warning).
-  - Output layout:
+  - Omit unused tasks. A requested task must have annotations.
+  - Each task writes its reports and predictions under:
       OUT_DIR/
         plan/
         close_loop/
@@ -75,104 +75,24 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 EVAL_DIR="${REPO_ROOT}/eval"
 mkdir -p "${OUT_DIR}"
 
-is_dir_nonempty() {
-  local d="$1"
-  [[ -n "${d}" && -d "${d}" && -n "$(ls -A "${d}" 2>/dev/null)" ]]
-}
+if [[ -z "${PLAN_DATA}${KEYPAGE_DATA}${BBOX_DATA}${CLOSE_LOOP_DATA}" ]]; then
+  echo "Specify at least one task directory." >&2
+  exit 2
+fi
 
 run_task() {
-  local task_name="$1"
-  local test_script="$2"
-  local data_path="$3"
-  local task_out_dir="$4"
-
-  if ! is_dir_nonempty "${data_path}"; then
-    echo "[WARN] Skip ${task_name}: data dir missing/empty: ${data_path:-<unset>}"
-    return 0
-  fi
-
-  mkdir -p "${task_out_dir}"
-  local log_file="${task_out_dir}/${task_name}_test_$(date +%Y%m%d_%H%M%S).log"
-
-  echo "========================================" | tee -a "${log_file}"
-  echo "Task      : ${task_name}" | tee -a "${log_file}"
-  echo "Model     : ${MODEL_PATH}" | tee -a "${log_file}"
-  echo "Data      : ${data_path}" | tee -a "${log_file}"
-  echo "Out dir   : ${task_out_dir}" | tee -a "${log_file}"
-  echo "Script    : ${SCRIPT_DIR}/${test_script}" | tee -a "${log_file}"
-  echo "Python    : ${PYTHON_BIN}" | tee -a "${log_file}"
-  echo "Start     : $(date)" | tee -a "${log_file}"
-  echo "========================================" | tee -a "${log_file}"
-
-  "${PYTHON_BIN}" "${SCRIPT_DIR}/${test_script}" \
-    --model_name "${MODEL_PATH}" \
-    --data_path "${data_path}" \
-    --root_path "${ROOT_PATH}" \
-    --result_dir "${task_out_dir}" \
-    2>&1 | tee -a "${log_file}"
+  local task="$1" script="$2" data="$3" out="${OUT_DIR}/$1"
+  [[ -n "$data" ]] || return 0
+  [[ -d "$data" ]] || { echo "Missing $task annotations: $data" >&2; return 1; }
+  mkdir -p "$out"
+  # The evaluator validates every shard and aggregates once after all workers exit.
+  "${PYTHON_BIN}" "${EVAL_DIR}/$script" --model_name "$MODEL_PATH" \
+    --root_path "$ROOT_PATH" --data_path "$data" --result_dir "$out" \
+    2>&1 | tee "$out/$task-$(date +%Y%m%d_%H%M%S).log"
 }
 
-aggregate_task() {
-  local task_name="$1"
-  local test_script="$2"
-  local task_out_dir="$3"
-  local data_path_for_report="${4:-}"
-
-  local log_file="${task_out_dir}/${task_name}_aggregate_$(date +%Y%m%d_%H%M%S).log"
-
-  # Only aggregate if we have inference outputs
-  local jsonl_count
-  jsonl_count="$(find "${task_out_dir}" -maxdepth 1 -type f -name "*_inference_*.jsonl" 2>/dev/null | wc -l || true)"
-  if [[ "${jsonl_count}" -eq 0 ]]; then
-    echo "[WARN] Skip aggregation for ${task_name}: no *_inference_*.jsonl under ${task_out_dir}" | tee -a "${log_file}"
-    return 0
-  fi
-
-  echo "========================================" | tee -a "${log_file}"
-  echo "Aggregate : ${task_name}" | tee -a "${log_file}"
-  echo "Out dir   : ${task_out_dir}" | tee -a "${log_file}"
-  echo "Count     : ${jsonl_count} jsonl(s)" | tee -a "${log_file}"
-  echo "Start     : $(date)" | tee -a "${log_file}"
-  echo "========================================" | tee -a "${log_file}"
-
-  "${PYTHON_BIN}" "${EVAL_DIR}/aggregate_eval_results.py" \
-    --test_script "${test_script}" \
-    --result_dir "${task_out_dir}" \
-    --test_data_path "${data_path_for_report}" \
-    --model_name "${MODEL_PATH}" \
-    --root_path "${ROOT_PATH}" \
-    --eval_name "${task_name}" \
-    2>&1 | tee -a "${log_file}"
-}
-
-# Run + aggregate each task in sequence (simple + robust)
-# Default order follows the typical pipeline:
-#   keypage -> open-loop(plan) -> bbox -> close-loop
-PLAN_OUT="${OUT_DIR}/plan"
-CLOSE_LOOP_OUT="${OUT_DIR}/close_loop"
-BBOX_OUT="${OUT_DIR}/bbox"
-KEYPAGE_OUT="${OUT_DIR}/keypage"
-
-run_task "keypage" "test_keypage.py" "${KEYPAGE_DATA}" "${KEYPAGE_OUT}"
-aggregate_task "keypage" "test_keypage.py" "${KEYPAGE_OUT}" "${KEYPAGE_DATA}"
-
-run_task "plan" "test.py" "${PLAN_DATA}" "${PLAN_OUT}"
-aggregate_task "plan" "test.py" "${PLAN_OUT}" "${PLAN_DATA}"
-
-run_task "bbox" "test_bbox.py" "${BBOX_DATA}" "${BBOX_OUT}"
-aggregate_task "bbox" "test_bbox.py" "${BBOX_OUT}" "${BBOX_DATA}"
-
-run_task "close_loop" "test_close_loop.py" "${CLOSE_LOOP_DATA}" "${CLOSE_LOOP_OUT}"
-aggregate_task "close_loop" "test_close_loop.py" "${CLOSE_LOOP_OUT}" "${CLOSE_LOOP_DATA}"
-
-echo "========================================"
-echo "All done."
-echo "OUT_DIR: ${OUT_DIR}"
-echo "Subdirs:"
-echo "  - ${PLAN_OUT}"
-echo "  - ${CLOSE_LOOP_OUT}"
-echo "  - ${BBOX_OUT}"
-echo "  - ${KEYPAGE_OUT}"
-echo "========================================"
-
-
+run_task keypage test_keypage.py "$KEYPAGE_DATA"
+run_task plan test.py "$PLAN_DATA"
+run_task bbox test_bbox.py "$BBOX_DATA"
+run_task close_loop test_close_loop.py "$CLOSE_LOOP_DATA"
+echo "Reports saved under $OUT_DIR"

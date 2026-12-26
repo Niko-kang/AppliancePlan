@@ -1,3 +1,4 @@
+from src.model_type import qwen_model_type
 import os
 import torch
 from peft import LoraConfig
@@ -8,8 +9,8 @@ from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2VLForConditiona
 from src.trainer import QwenGRPOTrainer
 from src.dataset import make_grpo_data_module
 from src.params import DataArguments, ModelArguments, GRPOArguments
-from train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3, safe_save_model_for_hf_trainer
-from monkey_patch_forward import replace_qwen2_5_with_mixed_modality_forward, replace_qwen_2_with_mixed_modality_forward
+from src.train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3, safe_save_model_for_hf_trainer
+from src.train.monkey_patch_forward import replace_qwen2_5_with_mixed_modality_forward, replace_qwen_2_with_mixed_modality_forward
 from src.utils import  load_reward_funcs
 
 local_rank = None
@@ -28,7 +29,7 @@ def find_target_linear_names(model, num_lora_modules=-1, lora_namespan_exclude=[
             continue
         if isinstance(module, (linear_cls, embedding_cls)):
             lora_module_names.append(name)
-    
+
     if num_lora_modules > 0:
         lora_module_names = lora_module_names[-num_lora_modules:]
     if verbose:
@@ -45,7 +46,7 @@ def configure_vision_tower(model, training_args, compute_dtype, device):
 
     vision_model_params = model.visual.parameters()
     set_requires_grad(vision_model_params, not training_args.freeze_vision_tower)
-    
+
     # Handle merger specifically
     merger_params = model.visual.merger.parameters()
     set_requires_grad(merger_params, not training_args.freeze_merger)
@@ -63,10 +64,11 @@ def train():
 
     parser = HfArgumentParser(
         (ModelArguments, DataArguments, GRPOArguments))
-    
+
     model_args, data_args, training_args = parser.parse_args_into_dataclasses()
+    model_type = qwen_model_type(model_args.model_id)
     training_args.use_liger_loss = False
-    if "Qwen2.5" in model_args.model_id:
+    if model_type == "qwen2_5_vl":
         # It monkey patches the forward to handle mixed modality inputs.
         replace_qwen2_5_with_mixed_modality_forward(use_liger=False)
     else:
@@ -79,7 +81,7 @@ def train():
     if not training_args.lora_enable:
         assert not training_args.vision_lora, \
             "Error: training_args.lora_enable is not enabled, but training_args.vision_lora is enabled."
-        
+
     if training_args.vision_lora and not training_args.freeze_vision_tower:
         raise ValueError("If `vision_lora` is True, `freeze_vision_tower` must also be True.")
 
@@ -111,11 +113,11 @@ def train():
             )
         ))
 
-    if "Qwen2.5" in model_args.model_id:
+    if model_type == "qwen2_5_vl":
         model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
             model_args.model_id,
             torch_dtype=compute_dtype,
-            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
             **bnb_model_from_pretrained_args
         )
 
@@ -123,7 +125,7 @@ def train():
         model = Qwen2VLForConditionalGeneration.from_pretrained(
             model_args.model_id,
             torch_dtype=compute_dtype,
-            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa", 
+            attn_implementation="flash_attention_2" if not training_args.disable_flash_attn2 else "sdpa",
             **bnb_model_from_pretrained_args
         )
 
@@ -136,7 +138,7 @@ def train():
         model.config.torch_dtype = (torch.float32 if training_args.fp16 else (torch.bfloat16 if training_args.bf16 else torch.float32))
         from peft import prepare_model_for_kbit_training
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=training_args.gradient_checkpointing, gradient_checkpointing_kwargs={"use_reentrant": True})
-    
+
     if training_args.gradient_checkpointing:
         model.enable_input_require_grads()
         training_args.gradient_checkpointing_kwargs = {"use_reentrant": True}
@@ -168,7 +170,7 @@ def train():
                     module = module.to(torch.bfloat16)
             if 'norm' in name:
                 module = module.to(torch.float32)
-            
+
             if 'lm_head' in name or 'embed_token' in name:
                 if hasattr(module, 'weight'):
                     if training_args.bf16 and module.weight.dtype == torch.float32:
@@ -197,7 +199,7 @@ def train():
     trainer.save_state()
 
     model.config.use_cache = True
-    
+
     if training_args.lora_enable:
         state_dict = get_peft_state_maybe_zero_3(
             model.named_parameters(), training_args.lora_bias

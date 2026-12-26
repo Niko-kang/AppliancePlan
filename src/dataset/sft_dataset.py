@@ -1,23 +1,23 @@
 import copy
 import os
 from typing import Dict
+
 import torch
 import transformers
 import ujson as json
 from torch.utils.data import Dataset
 
-from src.params import DataArguments
 from src.constants import (
-    IGNORE_INDEX,
-    DEFAULT_IM_START_TOKEN,
     DEFAULT_IM_END_TOKEN,
+    DEFAULT_IM_START_TOKEN,
     DEFAULT_IMAGE_TOKEN,
     DEFAULT_VIDEO_TOKEN,
+    IGNORE_INDEX,
     SYSTEM_MESSAGE,
 )
+from src.params import DataArguments
 
 from .data_utils import get_image_info, get_video_info, llava_to_openai, pad_sequence
-
 
 
 class SupervisedDataset(Dataset):
@@ -33,7 +33,8 @@ class SupervisedDataset(Dataset):
     ):
         super(SupervisedDataset, self).__init__()
         if isinstance(data_path, str):
-            list_data_dict = json.load(open(data_path, "r"))
+            with open(data_path, encoding="utf-8") as f:
+                list_data_dict = json.load(f)
         else:
             list_data_dict = data_path
 
@@ -65,7 +66,7 @@ class SupervisedDataset(Dataset):
             videos = None
             grid_key = "image_grid_thw"
             pixel_key = "pixel_values"
-            
+
             image_files = sources["image"]
             image_folder = self.data_args.image_folder
 
@@ -73,16 +74,23 @@ class SupervisedDataset(Dataset):
                 image_files = [image_files]
 
             images = []
-            
+
             for image_file in image_files:
-                if not os.path.exists(image_file):
-                    if not image_file.startswith("http"):
-                        image_file = os.path.join(image_folder, image_file)
-                images.append(get_image_info(image_file, self.image_min_pixel, self.image_max_pixel, self.image_resized_w, self.image_resized_h))
+                if not image_file.startswith(("http://", "https://")):
+                    image_file = os.path.join(image_folder or "", image_file)
+                images.append(
+                    get_image_info(
+                        image_file,
+                        self.image_min_pixel,
+                        self.image_max_pixel,
+                        self.image_resized_w,
+                        self.image_resized_h,
+                    )
+                )
 
         elif "video" in sources:
             is_video = True
-            images=None
+            images = None
             grid_key = "video_grid_thw"
             pixel_key = "pixel_values_videos"
 
@@ -94,20 +102,28 @@ class SupervisedDataset(Dataset):
 
             videos = []
             for video_file in video_files:
-                if not os.path.exists(video_file):
-                    if not video_file.startswith("http"):
-                        video_file = os.path.join(video_folder, video_file)
-                video_input, video_kwargs = get_video_info(video_file, self.video_min_pixel, self.video_max_pixel, self.video_resized_w, self.video_resized_h, self.data_args.fps)
+                if not video_file.startswith(("http://", "https://")):
+                    video_file = os.path.join(video_folder or "", video_file)
+                video_input, video_kwargs = get_video_info(
+                    video_file,
+                    self.video_min_pixel,
+                    self.video_max_pixel,
+                    self.video_resized_w,
+                    self.video_resized_h,
+                    self.data_args.fps,
+                )
                 videos.append(video_input)
         else:
             grid_key = None
             pixel_key = None
-            images=None
-            videos=None
+            images = None
+            videos = None
 
-        sources = copy.deepcopy(llava_to_openai(sources['conversations'], is_video=is_video))
+        sources = copy.deepcopy(
+            llava_to_openai(sources["conversations"], is_video=is_video)
+        )
 
-        all_input_ids = [] 
+        all_input_ids = []
         all_labels = []
         all_pixel_values = []
         all_image_grid_thw = []
@@ -116,9 +132,11 @@ class SupervisedDataset(Dataset):
         # Qwen2-VL uses a default system message so I've added this.
         if len(SYSTEM_MESSAGE) > 0:
             system_message = f"{DEFAULT_IM_START_TOKEN}system\n{SYSTEM_MESSAGE}{DEFAULT_IM_END_TOKEN}\n"
-            system_message_input_ids = processor.tokenizer(system_message, add_special_tokens=False, return_tensors='pt')['input_ids']
-            system_labels = torch.full_like(system_message_input_ids, IGNORE_INDEX) 
-            
+            system_message_input_ids = processor.tokenizer(
+                system_message, add_special_tokens=False, return_tensors="pt"
+            )["input_ids"]
+            system_labels = torch.full_like(system_message_input_ids, IGNORE_INDEX)
+
             all_input_ids.append(system_message_input_ids.squeeze(0))
             all_labels.append(system_labels.squeeze(0))
 
@@ -128,32 +146,66 @@ class SupervisedDataset(Dataset):
 
             user_input = f"{DEFAULT_IM_START_TOKEN}{user_input['role']}\n{user_input['content']}{DEFAULT_IM_END_TOKEN}\n{DEFAULT_IM_START_TOKEN}{gpt_response['role']}\n"
             gpt_response = f"{gpt_response['content']}{DEFAULT_IM_END_TOKEN}\n"
-            
+
             if DEFAULT_IMAGE_TOKEN in user_input:
-                inputs = processor(text=[user_input], images=images, videos=videos, padding=False, do_resize=False, return_tensors='pt')
-                prompt_input_ids = inputs['input_ids']
+                inputs = processor(
+                    text=[user_input],
+                    images=images,
+                    videos=videos,
+                    padding=False,
+                    do_resize=False,
+                    return_tensors="pt",
+                )
+                prompt_input_ids = inputs["input_ids"]
                 all_pixel_values.append(inputs[pixel_key])
                 all_image_grid_thw.append(inputs[grid_key])
-            
+
             elif DEFAULT_VIDEO_TOKEN in user_input:
-                if "Qwen2.5" in self.model_id:
-                    inputs = processor(text=[user_input], images=images, videos=videos, padding=False, do_resize=False, return_tensors='pt', **video_kwargs)
+                if self.model_id == "qwen2_5_vl":
+                    inputs = processor(
+                        text=[user_input],
+                        images=images,
+                        videos=videos,
+                        padding=False,
+                        do_resize=False,
+                        return_tensors="pt",
+                        **video_kwargs,
+                    )
                     all_second_gird.extend(inputs["second_per_grid_ts"])
                 else:
-                    inputs = processor(text=[user_input], images=images, videos=videos, padding=False, do_resize=False, return_tensors='pt')
-                prompt_input_ids = inputs['input_ids']
+                    inputs = processor(
+                        text=[user_input],
+                        images=images,
+                        videos=videos,
+                        padding=False,
+                        do_resize=False,
+                        return_tensors="pt",
+                    )
+                prompt_input_ids = inputs["input_ids"]
                 all_pixel_values.append(inputs[pixel_key])
                 all_image_grid_thw.append(inputs[grid_key])
 
             else:
-                prompt_input_ids = processor.tokenizer(user_input, add_special_tokens=False, padding=False, return_tensors='pt')['input_ids']
+                prompt_input_ids = processor.tokenizer(
+                    user_input,
+                    add_special_tokens=False,
+                    padding=False,
+                    return_tensors="pt",
+                )["input_ids"]
 
-            response_input_ids = processor.tokenizer(gpt_response, add_special_tokens=False, padding=False, return_tensors='pt')['input_ids']
+            response_input_ids = processor.tokenizer(
+                gpt_response,
+                add_special_tokens=False,
+                padding=False,
+                return_tensors="pt",
+            )["input_ids"]
 
-            input_ids = torch.cat([prompt_input_ids, response_input_ids], dim=1).squeeze(0)
+            input_ids = torch.cat(
+                [prompt_input_ids, response_input_ids], dim=1
+            ).squeeze(0)
             labels = torch.cat(
                 [
-                    torch.tensor([IGNORE_INDEX] * len(prompt_input_ids[0])),  
+                    torch.tensor([IGNORE_INDEX] * len(prompt_input_ids[0])),
                     response_input_ids.squeeze(0),
                 ],
                 dim=0,
@@ -161,7 +213,7 @@ class SupervisedDataset(Dataset):
 
             all_input_ids.append(input_ids)
             all_labels.append(labels)
-        
+
         # There is no need for eos or bos tokens in the input_ids
         # Qwen2-VL does not use them
         input_ids = torch.cat(all_input_ids, dim=0).to(torch.long)
@@ -170,7 +222,7 @@ class SupervisedDataset(Dataset):
         # eos_token_id = processor.tokenizer.convert_tokens_to_ids(DEFAULT_IM_END_TOKEN)
         # input_ids, labels = truncate_sequence(input_ids, labels, self.max_length, eos_token_id)
 
-        attention_mask = (input_ids > -1000000).to(torch.long)
+        attention_mask = torch.ones_like(input_ids)
 
         data_dict = dict(
             input_ids=input_ids,
@@ -187,8 +239,9 @@ class SupervisedDataset(Dataset):
         if len(all_second_gird) > 0:
             second_gird = all_second_gird
             data_dict["second_per_grid_ts"] = second_gird
-        
+
         return data_dict
+
 
 class DataCollatorForSupervisedDataset(object):
     """Collate examples for supervised fine-tuning."""
@@ -204,7 +257,7 @@ class DataCollatorForSupervisedDataset(object):
         batch_video_thw = []
         batch_image_thw = []
         batch_second_per_grid_ts = []
-        
+
         for example in examples:
             keys = example.keys()
             if "pixel_values_videos" in keys:
@@ -213,24 +266,26 @@ class DataCollatorForSupervisedDataset(object):
             elif "pixel_values" in keys:
                 batch_pixel_values.append(example["pixel_values"])
                 batch_image_thw.append(example["image_grid_thw"])
-            
+
             batch_input_ids.append(example["input_ids"])
             batch_label_ids.append(example["labels"])
 
             if "second_per_grid_ts" in keys:
                 batch_second_per_grid_ts.extend(example["second_per_grid_ts"])
-        
+
         input_ids = pad_sequence(
-            batch_input_ids, padding_side='right', padding_value=self.pad_token_id
+            batch_input_ids, padding_side="right", padding_value=self.pad_token_id
         )
 
         attention_mask = input_ids != self.pad_token_id
-        labels = pad_sequence(batch_label_ids, padding_side='right', padding_value=IGNORE_INDEX)
+        labels = pad_sequence(
+            batch_label_ids, padding_side="right", padding_value=IGNORE_INDEX
+        )
 
         data_dict = {
-            'input_ids': input_ids,
-            'labels': labels,
-            'attention_mask': attention_mask,
+            "input_ids": input_ids,
+            "labels": labels,
+            "attention_mask": attention_mask,
         }
 
         if len(batch_pixel_values) > 0:
@@ -249,22 +304,32 @@ class DataCollatorForSupervisedDataset(object):
             data_dict["second_per_grid_ts"] = batch_second_per_grid_ts
 
         return data_dict
-    
+
+
 def make_supervised_data_module(model_id, processor, data_args):
     """Make dataset and collator for supervised fine-tuning."""
     sft_dataset = SupervisedDataset(
-        data_path=data_args.data_path, processor=processor, data_args=data_args, model_id=model_id
+        data_path=data_args.data_path,
+        processor=processor,
+        data_args=data_args,
+        model_id=model_id,
     )
-    
-    # 添加验证集
+
     valid_dataset = None
     if data_args.valid_path:
-        valid_dataset = SupervisedDataset(  # 使用与训练集相同的Dataset类
-            data_path=data_args.valid_path, processor=processor, data_args=data_args, model_id=model_id
+        valid_dataset = SupervisedDataset(
+            data_path=data_args.valid_path,
+            processor=processor,
+            data_args=data_args,
+            model_id=model_id,
         )
-    
-    data_collator = DataCollatorForSupervisedDataset(pad_token_id=processor.tokenizer.pad_token_id)
 
-    return dict(train_dataset=sft_dataset,
-                eval_dataset=valid_dataset,
-                data_collator=data_collator)
+    data_collator = DataCollatorForSupervisedDataset(
+        pad_token_id=processor.tokenizer.pad_token_id
+    )
+
+    return dict(
+        train_dataset=sft_dataset,
+        eval_dataset=valid_dataset,
+        data_collator=data_collator,
+    )

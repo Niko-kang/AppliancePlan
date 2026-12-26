@@ -1,9 +1,9 @@
+from src.model_type import qwen_model_type
 import os
 import warnings
 import torch
 from torch import nn
 import datasets
-from typing import Union
 from collections import defaultdict, deque
 from collections.abc import Sized
 from contextlib import nullcontext
@@ -19,7 +19,6 @@ from accelerate.utils import is_peft_model, set_seed, broadcast_object_list, gat
 from transformers.utils import is_peft_available, is_datasets_available
 
 from transformers.trainer import (
-    is_peft_available,
     TRAINER_STATE_NAME,
     PREFIX_CHECKPOINT_DIR,
 )
@@ -41,7 +40,6 @@ from transformers import (
 from transformers.integrations.deepspeed import is_deepspeed_zero3_enabled
 
 from trl.trainer.utils import selective_log_softmax
-from trl import GRPOTrainer
 from trl.trainer.grpo_config import GRPOConfig
 from trl.models import create_reference_model, prepare_deepspeed, unwrap_model_for_generation
 from trl.import_utils import is_deepspeed_available, is_liger_kernel_available, is_vllm_available, is_rich_available
@@ -64,7 +62,7 @@ from qwen_vl_utils import process_vision_info
 RewardFunc = Union[str, PreTrainedModel, Callable[[list, list], list[float]]]
 
 if is_peft_available():
-    from peft import PeftConfig, get_peft_model, PeftModel
+    from peft import PeftConfig, get_peft_model
 
 if is_wandb_available():
     import wandb
@@ -75,8 +73,7 @@ if is_liger_kernel_available():
 if is_deepspeed_available():
     import deepspeed
 
-if is_vllm_available():
-    from vllm import LLM, SamplingParams
+
 
 
 class RepeatSampler(Sampler):
@@ -276,7 +273,7 @@ class QwenGRPOTrainer(Trainer):
         optimizers: tuple[Optional[torch.optim.Optimizer], Optional[torch.optim.lr_scheduler.LambdaLR]] = (None, None),
         peft_config: Optional["PeftConfig"] = None
     ):
-        
+
         if args is None:
             model_name = model if isinstance(model, str) else model.config._name_or_path
             model_name = model_name.split("/")[-1]
@@ -302,7 +299,7 @@ class QwenGRPOTrainer(Trainer):
                 False if args.gradient_checkpointing else model_init_kwargs.get("use_cache")
             )
 
-            if "Qwen2.5" in model_id:
+            if qwen_model_type(model_id) == "qwen2_5_vl":
                 model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                     model_id,
                     **model_init_kwargs,
@@ -339,7 +336,7 @@ class QwenGRPOTrainer(Trainer):
                     "You passed `model_init_kwargs` to the `GRPOConfig`, but your model is already instantiated. "
                     "This argument can only be used when the `model` argument is a string."
                 )
-            
+
         if peft_config is not None:
             if not is_peft_available():
                 raise ImportError("PEFT is required to use `peft_config`. Run `pip install peft`.")
@@ -355,7 +352,7 @@ class QwenGRPOTrainer(Trainer):
             # If beta is 0.0, the reference model is not needed
             self.ref_model = None
         elif is_deepspeed_zero3_enabled():
-            if "Qwen2.5" in model_id:
+            if qwen_model_type(model_id) == "qwen2_5_vl":
                 self.ref_model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                     model_id,
                     **model_init_kwargs,
@@ -430,7 +427,7 @@ class QwenGRPOTrainer(Trainer):
         # Data collator
         def data_collator(features):  # No data collation is needed in GRPO
             return features
-        
+
         # Training arguments
         self.max_prompt_length = args.max_prompt_length
         self.max_completion_length = args.max_completion_length  # = |o_i| in the GRPO paper
@@ -460,7 +457,7 @@ class QwenGRPOTrainer(Trainer):
             raise NotImplementedError(
                 "Iterable datasets are not yet supported in GRPOTrainer. Please use a standard dataset instead."
             )
-        
+
         # Multi-step
         self.num_iterations = args.num_iterations  # = 𝜇 in the GRPO paper
         self.epsilon_low = args.epsilon
@@ -806,7 +803,7 @@ class QwenGRPOTrainer(Trainer):
         # Reset cache on main process
         if self.accelerator.is_main_process:
             self.vllm_client.reset_prefix_cache()
-    
+
     def _prepare_inputs(self, inputs):
         # Simple pass-through, just like original
         return inputs
@@ -818,7 +815,7 @@ class QwenGRPOTrainer(Trainer):
         mode = "eval" if self.control.should_evaluate else "train"
 
         prompts = [x["prompt"] for x in inputs]
-        
+
         prompts_text = [maybe_apply_chat_template(example, self.processing_class)["prompt"] for example in inputs]
 
         image_inputs, video_inputs, video_kwargs = process_vision_info(prompts, return_video_kwargs=True)

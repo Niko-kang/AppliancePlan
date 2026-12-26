@@ -13,7 +13,7 @@ from transformers.trainer import (
     ExportableState,
     SaveStrategy
 )
-from train.train_utils import get_peft_state_maybe_zero_3, get_peft_state_non_lora_maybe_zero_3
+from src.train.train_utils import get_peft_state_non_lora_maybe_zero_3
 
 def maybe_zero_3(param, ignore_status=False, name=None):
     from deepspeed import zero
@@ -61,7 +61,7 @@ class QwenSFTTrainer(Trainer):
 
             if len(lr_mapper) > 0:
                 special_lr_parameters = merger_parameters + visual_parameters
-                
+
                 optimizer_grouped_parameters = [
                     {
                         "params": [p for n, p in opt_model.named_parameters() if (n in decay_parameters and n not in special_lr_parameters and p.requires_grad)],
@@ -72,8 +72,8 @@ class QwenSFTTrainer(Trainer):
                         "weight_decay": 0.0,
                     },
                 ]
-                
-                if visual_parameters: 
+
+                if visual_parameters:
                     optimizer_grouped_parameters.extend(
                         [
                             {
@@ -88,8 +88,8 @@ class QwenSFTTrainer(Trainer):
                             },
                         ]
                     )
-                
-                if merger_parameters: 
+
+                if merger_parameters:
                     optimizer_grouped_parameters.extend(
                         [
                             {
@@ -133,7 +133,7 @@ class QwenSFTTrainer(Trainer):
                 logger.info(f"skipped: {skipped/2**20}M params")
 
         return self.optimizer
-    
+
     def _save_checkpoint(self, model, trial):
         # In all cases, including ddp/dp/deepspeed, self.model is always a reference to the model we
         # want to save except FullyShardedDDP.
@@ -150,9 +150,10 @@ class QwenSFTTrainer(Trainer):
             output_dir = os.path.join(run_dir, checkpoint_folder)
             self.save_model(output_dir, _internal_call=True)
             non_lora_weights = get_peft_state_non_lora_maybe_zero_3(self.model.named_parameters(), require_grad_only=False)
-            torch.save(non_lora_weights, os.path.join(output_dir, "non_lora_state_dict.bin"))
+            if self.args.should_save:
+                torch.save(non_lora_weights, os.path.join(output_dir, "non_lora_state_dict.bin"))
 
-            if self.args.save_strategy in [SaveStrategy.STEPS, SaveStrategy.EPOCH] and self.state.best_global_step:
+            if self.args.save_strategy in [SaveStrategy.STEPS, SaveStrategy.EPOCH] and getattr(self.state, "best_global_step", None):
                 best_checkpoint_folder = f"{PREFIX_CHECKPOINT_DIR}-{self.state.best_global_step}"
                 best_checkpoint_dir = os.path.join(run_dir, best_checkpoint_folder)
 
@@ -184,10 +185,3 @@ class QwenSFTTrainer(Trainer):
                 self._push_from_checkpoint(output_dir)
         else:
             super(QwenSFTTrainer, self)._save_checkpoint(model, trial)
-
-    # def training_step(self, model, inputs):
-    #     for name, param in model.named_parameters():
-    #         if 'visual' in name and param.requires_grad:
-    #             print(f"Training parameter {name}")
-    # 
-    #     return super().training_step(model, inputs)

@@ -10,7 +10,7 @@ from transformers.trainer import (
 )
 from trl import DPOTrainer
 from trl.trainer.utils import pad_to_length, flush_left, selective_log_softmax
-from train.train_utils import get_peft_state_non_lora_maybe_zero_3
+from src.train.train_utils import get_peft_state_non_lora_maybe_zero_3
 
 def maybe_zero_3(param, ignore_status=False, name=None):
     from deepspeed import zero
@@ -85,12 +85,12 @@ class QwenDPOTrainer(DPOTrainer):
         )
 
         return concatenated_batch
-    
+
 
     def concatenated_forward(self, model: nn.Module, batch: dict[str, Union[list, torch.LongTensor]]):
 
         num_examples = batch['prompt_input_ids'].shape[0]
-        
+
         concatenated_batch = self.concatenated_inputs(batch, padding_value=self.padding_value)
 
         model_kwargs = {}
@@ -112,7 +112,7 @@ class QwenDPOTrainer(DPOTrainer):
         prompt_attention_mask = concatenated_batch["prompt_attention_mask"]
         completion_input_ids = concatenated_batch["completion_input_ids"]
         completion_attention_mask = concatenated_batch["completion_attention_mask"]
-        
+
         input_ids = torch.cat((prompt_input_ids, completion_input_ids), dim=1)
         attention_mask = torch.cat((prompt_attention_mask, completion_attention_mask), dim=1)
         loss_mask = torch.cat(

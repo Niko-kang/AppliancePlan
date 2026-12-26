@@ -35,13 +35,22 @@ def main() -> None:
     files = sorted(
         list(args.input_dir.glob("*.json")) + list(args.input_dir.glob("*.jsonl"))
     )
+    if not files:
+        parser.error(f"No JSON or JSONL inputs in {args.input_dir}")
+    if args.output_file.resolve() in {fp.resolve() for fp in files}:
+        parser.error("Choose an output file outside the input files.")
     merged = []
     for fp in files:
         try:
-            merged.extend(load_file(fp))
+            rows = load_file(fp)
+            if not all(isinstance(row, dict) for row in rows):
+                raise ValueError("Expected a sample object for each record")
+            merged.extend(rows)
             print(f"[OK] {fp.name}: loaded")
         except Exception as exc:  # noqa: BLE001
-            print(f"[SKIP] {fp.name}: {exc}")
+            parser.error(f"Could not load {fp}: {exc}")
+    if not merged:
+        parser.error("The input files contained no samples.")
 
     if args.shuffle:
         random.seed(args.seed)

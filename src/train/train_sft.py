@@ -240,7 +240,10 @@ def train():
                         module = module.to(torch.bfloat16)
 
     data_module = make_supervised_data_module(
-        model_id=model_type, processor=processor, data_args=data_args
+        model_id=model_type,
+        processor=processor,
+        data_args=data_args,
+        max_seq_length=training_args.max_seq_length,
     )
 
     trainer = QwenSFTTrainer(

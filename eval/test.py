@@ -5,11 +5,11 @@
 import json
 import logging
 import os
-import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+from actions import score_plan
 from runtime import main, process_images
 from tqdm import tqdm
 
@@ -111,132 +111,6 @@ def run_pl_inference(llm, processor, test_data, output_file, max_new_tokens=1024
         raise
 
 
-def exact_match_by_actions(pred_actions, gt_actions):
-    """Compare atomic actions and arguments after normalization."""
-    if not pred_actions or not gt_actions:
-        return False
-
-    if len(pred_actions) != len(gt_actions):
-        return False
-
-    for pred_action, gt_action in zip(pred_actions, gt_actions):
-        pred_name = pred_action[0].strip().lower()
-        gt_name = gt_action[0].strip().lower()
-        if pred_name != gt_name:
-            return False
-
-        pred_params = [re.sub(r"\s+", "", p.strip()).lower() for p in pred_action[1]]
-        gt_params = [re.sub(r"\s+", "", p.strip()).lower() for p in gt_action[1]]
-
-        if len(pred_params) != len(gt_params):
-            return False
-
-        for pred_param, gt_param in zip(pred_params, gt_params):
-            if pred_param != gt_param:
-                return False
-
-    return True
-
-
-def score_plan(predicted: str, ground_truth: str) -> dict:
-    """Return the exact and partial scores for a predicted plan."""
-    if not predicted or not ground_truth:
-        return {"exact_match": 0.0, "step_match": 0.0}
-
-    pred_actions = parse_plan(predicted)
-    gt_actions = parse_plan(ground_truth)
-
-    if not pred_actions or not gt_actions:
-        return {"exact_match": 0.0, "step_match": 0.0}
-
-    exact_match = 1.0 if exact_match_by_actions(pred_actions, gt_actions) else 0.0
-
-    step_match = step_by_step_match(pred_actions, gt_actions)
-
-    return {"exact_match": exact_match, "step_match": step_match}
-
-
-def step_by_step_match(pred_actions, gt_actions):
-    """Credit the matching prefix up to the first incorrect action."""
-    if not pred_actions or not gt_actions:
-        return 0.0
-
-    min_len = min(len(pred_actions), len(gt_actions))
-    correct_count = 0
-
-    for i in range(min_len):
-        pred_action = pred_actions[i]
-        gt_action = gt_actions[i]
-
-        if pred_action[0] == gt_action[0] and pred_action[1] == gt_action[1]:
-            correct_count += 1
-        else:
-            break
-
-    return correct_count / len(gt_actions) if gt_actions else 0.0
-
-
-def parse_plan(plan_text: str):
-    """Parse an action sequence into names and arguments."""
-    pattern = r"([A-Za-z]+)\(([^)]*)\)"
-    actions = []
-    for name, params in re.findall(pattern, plan_text):
-        params = [p.strip() for p in params.split(",") if p.strip()]
-        actions.append((name.strip(), params))
-    return actions
-
-
-def parameter_score(pred_params, gt_params):
-    """Compare arguments with a relative penalty for numeric deviations."""
-    if not gt_params:
-        return 1.0 if not pred_params else 0.0
-
-    scores = []
-    for i, gt in enumerate(gt_params):
-        if i < len(pred_params):
-            scores.append(single_param_score(pred_params[i], gt))
-        else:
-            scores.append(0.0)
-    return sum(scores) / len(scores)
-
-
-def single_param_score(pred, gt):
-    """Match text and score numeric differences separately."""
-    pred, gt = pred.strip().lower(), gt.strip().lower()
-
-    if pred == gt:
-        return 1.0
-
-    num_pred = extract_number(pred)
-    num_gt = extract_number(gt)
-
-    text_pred = re.sub(r"[\d\.°％%]+", "", pred).strip()
-    text_gt = re.sub(r"[\d\.°％%]+", "", gt).strip()
-
-    text_match = (
-        1.0
-        if (text_pred and text_gt and (text_pred in text_gt or text_gt in text_pred))
-        else 0.0
-    )
-
-    num_score = 1.0
-    if num_pred is not None and num_gt is not None and num_gt != 0:
-        diff = abs(num_pred - num_gt)
-        percent = min(diff / abs(num_gt), 1.0)
-        num_score = round(1 - percent, 4)
-
-    if text_pred or text_gt:
-        return round(0.5 * text_match + 0.5 * num_score, 4)
-    else:
-        return num_score
-
-
-def extract_number(s: str):
-    """Extract the numeric component of a value such as a temperature."""
-    m = re.search(r"(\d+(\.\d+)?)", s)
-    return float(m.group(1)) if m else None
-
-
 def evaluate_pl_results(
     inference_results, test_folder, model_name, custom_result_dir=None
 ):
@@ -294,7 +168,7 @@ def generate_report(
     report.append("=" * 80)
     report.append(f"Model: {model_name}")
     report.append(f"Test Folder: {test_folder}")
-    report.append(f"Total Files: {len(file_results)}")
+    report.append(f"Total samples: {len(file_results)}")
     report.append(f"Evaluation Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     report.append("")
 
@@ -444,6 +318,8 @@ def generate_summary_report(
     summary.append("OVERALL SUMMARY:")
     summary.append("-" * 80)
     summary.append(f"Total Files: {total_count}")
+    summary.append(f"Task completion rate: {overall_step_avg:.6f}")
+    summary.append(f"Task success rate: {overall_exact_avg:.6f}")
     summary.append(f"Overall Exact Match Average: {overall_exact_avg:.3f}")
     summary.append(f"Overall Step Match Average:  {overall_step_avg:.3f}")
     summary.append(

@@ -70,7 +70,7 @@ for ((iteration=0; iteration<MAX_ITERATIONS; iteration++)); do
   "${launcher[@]}" "$TRAIN_ENTRY" \
     --use_liger True --deepspeed "$DEEPSPEED_CONFIG" --model_id "$MODEL_PATH" \
     --data_path "$run/train.json" --valid_path "$run/test.json" --image_folder "$IMAGE_PATH" \
-    --remove_unused_columns False --freeze_vision_tower True --freeze_llm False --freeze_merger False \
+    --max_seq_length "${MAX_SEQ_LENGTH:-32768}" --remove_unused_columns False --freeze_vision_tower True --freeze_llm False --freeze_merger False \
     --bf16 True --fp16 False --disable_flash_attn2 "${DISABLE_FLASH_ATTN2:-True}" \
     --output_dir "$run/model" --num_train_epochs "$NUM_TRAIN_EPOCHS" \
     --per_device_train_batch_size "$BATCH_PER_DEVICE" --gradient_accumulation_steps "$GRAD_ACCUM_STEPS" \

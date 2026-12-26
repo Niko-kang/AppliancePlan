@@ -3,6 +3,7 @@
 
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -24,6 +25,30 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+def page_label(text):
+    """Prefer an explicit decision. Never classify arbitrary substrings as positives."""
+    text = " ".join(text.lower().strip().split())
+    decision = re.match(r"^(?:answer:\s*)?(yes|no)\b", text)
+    if decision:
+        return decision[1]
+    if re.fullmatch(r"(?:this is )?(?:a )?product overview(?: page)?[.!]?", text):
+        return "yes"
+    if re.fullmatch(
+        r"(?:this is )?(?:not|isn't) (?:a )?product overview(?: page)?[.!]?", text
+    ):
+        return "no"
+    return "invalid"
+
+
+def classify_result(row):
+    """Recompute labels from raw responses when re-scoring old shards."""
+    pred = page_label(row.get("generated_text_raw", row.get("prediction", "")))
+    gt = page_label(row.get("ground_truth_raw", row.get("ground_truth", "")))
+    if gt == "invalid":
+        raise ValueError(f"Invalid page reference for {row.get('id')}")
+    return dict(row, prediction=pred, ground_truth=gt, correct=pred == gt)
 
 
 def run_keypage_inference(
@@ -91,44 +116,19 @@ def run_keypage_inference(
 
             generated_text = generated_text_raw.strip().lower()
 
-            pred_label = (
-                "yes"
-                if ("product overview" in generated_text or "yes" in generated_text)
-                else "no"
-            )
-
-            conversations = data_item.get("conversations", [])
-            gt_label = None
-            gt_label_raw = None
-            for conv in conversations:
-                if conv.get("from") == "gpt":
-                    gt_label_raw = conv.get("value", "")
-                    gt_text = gt_label_raw.strip().lower()
-                    gt_label = (
-                        "yes"
-                        if ("product overview" in gt_text or "yes" in gt_text)
-                        else "no"
-                    )
-                    break
-
-            if gt_label is None:
-                logger.warning("No ground truth label found")
-                return None
+            gt_label_raw = data_item["conversations"][1]["value"]
 
             result = {
                 "id": data_item.get("id", f"item_{int(time.time())}"),
                 "image_paths": img_paths,
                 "question": question,
-                "prediction": pred_label,
-                "ground_truth": gt_label,
                 "ground_truth_raw": gt_label_raw,
                 "generated_text": generated_text,
                 "generated_text_raw": generated_text_raw,
-                "correct": pred_label == gt_label,
                 "gpu_id": gpu_id,
             }
 
-            return result
+            return classify_result(result)
         else:
             logger.warning("No output generated for data item")
             return None
@@ -142,13 +142,14 @@ def calculate_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not results:
         return {}
 
+    results = [classify_result(row) for row in results]
     y_true = [r["ground_truth"] for r in results]
     y_pred = [r["prediction"] for r in results]
 
     tp = sum(1 for t, p in zip(y_true, y_pred) if t == "yes" and p == "yes")
     tn = sum(1 for t, p in zip(y_true, y_pred) if t == "no" and p == "no")
     fp = sum(1 for t, p in zip(y_true, y_pred) if t == "no" and p == "yes")
-    fn = sum(1 for t, p in zip(y_true, y_pred) if t == "yes" and p == "no")
+    fn = sum(1 for t, p in zip(y_true, y_pred) if t == "yes" and p != "yes")
     total = len(y_true)
     accuracy = (tp + tn) / total if total else 0.0
     precision = tp / (tp + fp) if (tp + fp) else 0.0
@@ -156,9 +157,12 @@ def calculate_metrics(results: List[Dict[str, Any]]) -> Dict[str, Any]:
     f1 = (
         (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
     )
-    cm_list = [[tn, fp], [fn, tp]]
+    invalid_no = sum(t == "no" and p == "invalid" for t, p in zip(y_true, y_pred))
+    invalid_yes = y_pred.count("invalid") - invalid_no
+    cm_list = [[tn, fp, invalid_no], [fn - invalid_yes, tp, invalid_yes]]
 
     metrics = {
+        "invalid": y_pred.count("invalid"),
         "accuracy": accuracy,
         "precision": precision,
         "recall": recall,
@@ -189,7 +193,7 @@ def plot_confusion_matrix(cm, labels, title, save_path):
     plt.title(title)
     plt.colorbar(im, fraction=0.046, pad=0.04)
     tick_marks = np.arange(len(labels))
-    plt.xticks(tick_marks, labels)
+    plt.xticks(np.arange(3), [*labels, "invalid"])
     plt.yticks(tick_marks, labels)
 
     thresh = cm.max() / 2.0 if cm.size > 0 else 0
@@ -249,6 +253,7 @@ def evaluate_keypage_results(
         f.write(f"Data Directory: {data_dir}\n")
         f.write(f"Total Samples: {metrics['total_samples']}\n")
         f.write(f"Correct Predictions: {metrics['correct_predictions']}\n")
+        f.write(f"Invalid responses: {metrics['invalid']}\n")
         f.write(f"Accuracy: {metrics['accuracy']:.4f}\n")
         f.write(f"Precision: {metrics['precision']:.4f}\n")
         f.write(f"Recall: {metrics['recall']:.4f}\n")
@@ -260,11 +265,9 @@ def evaluate_keypage_results(
         f.write(f"  False Negative: {metrics['confusion_matrix']['false_negative']}\n")
         f.write(f"  True Positive:  {metrics['confusion_matrix']['true_positive']}\n")
         f.write("\n")
-        f.write("Confusion Matrix Array:\n")
-        f.write(f"  {metrics['confusion_matrix_array'][0]}\n")
-        f.write(f"  {metrics['confusion_matrix_array'][1]}\n")
-        f.write("\n")
-        f.write("=" * 80 + "\n")
+        f.write("Matrix columns: no, yes, invalid\n")
+        for label, values in zip(labels, cm):
+            f.write(f"{label}: {values.tolist()}\n")
 
     logger.info(f"✓ Keypage evaluation completed for {model_name}")
     logger.info(f"  Accuracy: {metrics['accuracy']:.4f}")

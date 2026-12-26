@@ -49,8 +49,8 @@ def extract_metrics_from_summary(summary_file: Path):
     return recall, f1
 
 
-def collect_random_quarter(enhancement_dir):
-    """Sample one quarter of each source file."""
+def collect_random_half(enhancement_dir):
+    """Sample half of each source file."""
     collected = []
 
     if not os.path.exists(enhancement_dir):
@@ -69,7 +69,7 @@ def collect_random_quarter(enhancement_dir):
 
     rng = random.Random(42)
 
-    logger.info(f"Sampling one quarter of each of {len(json_files)} files")
+    logger.info(f"Sampling half of each of {len(json_files)} files")
 
     for json_file in json_files:
         try:
@@ -79,9 +79,11 @@ def collect_random_quarter(enhancement_dir):
                     content = [content]
                 if not content:
                     continue
-                quarter = max(1, len(content) // 2)
+                sample_size = max(1, len(content) // 2)
                 subset = (
-                    rng.sample(content, quarter) if quarter < len(content) else content
+                    rng.sample(content, sample_size)
+                    if sample_size < len(content)
+                    else content
                 )
                 collected.extend(subset)
                 logger.info(
@@ -130,7 +132,7 @@ def process_error_results(result_dir, iteration_dir):
         return []
 
     logger.info("Below threshold, sampling additional data")
-    return collect_random_quarter(enhancement_dir)
+    return collect_random_half(enhancement_dir)
 
 
 def main():

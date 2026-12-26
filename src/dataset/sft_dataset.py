@@ -16,6 +16,7 @@ from src.constants import (
     SYSTEM_MESSAGE,
 )
 from src.params import DataArguments
+from src.train.sequence import limit_response
 
 from .data_utils import get_image_info, get_video_info, llava_to_openai, pad_sequence
 
@@ -30,6 +31,7 @@ class SupervisedDataset(Dataset):
         data_args: DataArguments,
         model_id,
         padding=True,
+        max_seq_length=32768,
     ):
         super(SupervisedDataset, self).__init__()
         if isinstance(data_path, str):
@@ -38,6 +40,7 @@ class SupervisedDataset(Dataset):
         else:
             list_data_dict = data_path
 
+        self.max_seq_length = max_seq_length
         self.model_id = model_id
         self.processor = processor
         self.list_data_dict = list_data_dict
@@ -140,7 +143,11 @@ class SupervisedDataset(Dataset):
             all_input_ids.append(system_message_input_ids.squeeze(0))
             all_labels.append(system_labels.squeeze(0))
 
-        for _, j in enumerate(range(0, len(sources), 2)):
+        if not sources or len(sources) % 2:
+            raise ValueError(f"Sample {i} needs complete human/assistant pairs")
+        # Reserve every prompt and earlier answer before trimming the final response.
+        used = sum(ids.numel() for ids in all_input_ids)
+        for j in range(0, len(sources), 2):
             user_input = sources[j]
             gpt_response = sources[j + 1]
 
@@ -200,6 +207,14 @@ class SupervisedDataset(Dataset):
                 return_tensors="pt",
             )["input_ids"]
 
+            used += prompt_input_ids.numel()
+            keep = limit_response(
+                used, response_input_ids.numel(), self.max_seq_length, i
+            )
+            if keep < response_input_ids.numel() and j + 2 < len(sources):
+                raise ValueError(f"Sample {i}: earlier turns exceed max_seq_length")
+            response_input_ids = response_input_ids[:, :keep]
+            used += keep
             input_ids = torch.cat(
                 [prompt_input_ids, response_input_ids], dim=1
             ).squeeze(0)
@@ -218,9 +233,6 @@ class SupervisedDataset(Dataset):
         # Qwen2-VL does not use them
         input_ids = torch.cat(all_input_ids, dim=0).to(torch.long)
         labels = torch.cat(all_labels, dim=0).to(torch.long)
-
-        # eos_token_id = processor.tokenizer.convert_tokens_to_ids(DEFAULT_IM_END_TOKEN)
-        # input_ids, labels = truncate_sequence(input_ids, labels, self.max_length, eos_token_id)
 
         attention_mask = torch.ones_like(input_ids)
 
@@ -306,13 +318,14 @@ class DataCollatorForSupervisedDataset(object):
         return data_dict
 
 
-def make_supervised_data_module(model_id, processor, data_args):
+def make_supervised_data_module(model_id, processor, data_args, max_seq_length=32768):
     """Make dataset and collator for supervised fine-tuning."""
     sft_dataset = SupervisedDataset(
         data_path=data_args.data_path,
         processor=processor,
         data_args=data_args,
         model_id=model_id,
+        max_seq_length=max_seq_length,
     )
 
     valid_dataset = None
@@ -322,6 +335,7 @@ def make_supervised_data_module(model_id, processor, data_args):
             processor=processor,
             data_args=data_args,
             model_id=model_id,
+            max_seq_length=max_seq_length,
         )
 
     data_collator = DataCollatorForSupervisedDataset(

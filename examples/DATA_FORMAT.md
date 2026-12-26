@@ -19,7 +19,7 @@ Each image sample contains an `image` path or a list of paths in observation ord
 ]
 ```
 
-This example illustrates syntax. The bundled images are blank placeholders. Set `IMAGE_PATH="$PWD"` at the repository root for these paths. For your dataset, use the directory containing the referenced image tree. Absolute paths are preserved.
+This example illustrates syntax. The format samples use placeholder PNGs. The espresso demo uses a real photograph. Set `IMAGE_PATH="$PWD"` at the repository root for these paths. For your dataset, use the directory containing the referenced image tree. Absolute paths are preserved.
 
 | Bundled file | Training target |
 | --- | --- |
@@ -33,12 +33,14 @@ Use a separate directory per task. Supply a nonempty JSON array or JSONL file wi
 
 | Directory | Reference example | Interpretation |
 | --- | --- | --- |
-| `plan_test` | `open(door)\nclose(door)` | Ordered atomic actions. Step match credits the correct prefix |
+| `plan_test` | `open(door)\nclose(door)` | Ordered atomic actions. Step match credits every correct position |
 | `bbox_test` | `{"bbox_2d":[10,10,40,40]}` | One xyxy box in the resized coordinate system of the last image. Point lists such as `[[12,18],[25,30]]` are scored separately |
 | `keypage_test` | `yes` or `no` | A positive page introduces the appliance components |
-| `close_loop_test` | `press(power)` | One corrective action. For three arguments the released comparator checks the first and third |
+| `close_loop_test` | `press(power)` | One corrective action. The offline comparator checks every argument |
 
-Both reference and predicted coordinates are mapped back to the source resolution by [test_bbox.py](../eval/test_bbox.py). Use `mask_path` for an optional point-evaluation mask. A part name or a state such as `closed` is a training label and cannot serve as a coordinate or action reference.
+IoU uses the common resized grid. For overlays, both reference and predicted coordinates are mapped back to the source resolution by [test_bbox.py](../eval/test_bbox.py). Use `mask_path` for an optional point-evaluation mask. A part name or a state such as `closed` is a training label and cannot serve as a coordinate or action reference.
+
+For the optional ranked grounding diagnostic, include a consistent target class in `part_name` on each box query. See the [metric definitions](../docs/EVALUATION.md).
 
 ## On-disk layout
 

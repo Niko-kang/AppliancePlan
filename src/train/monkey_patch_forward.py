@@ -5,9 +5,6 @@ from typing import Optional, List, Union, Tuple
 from torch.nn import CrossEntropyLoss
 import transformers.models.qwen2_vl.modeling_qwen2_vl
 import transformers.models.qwen2_5_vl.modeling_qwen2_5_vl
-from liger_kernel.transformers.fused_linear_cross_entropy import (
-    LigerFusedLinearCrossEntropyLoss
-)
 
 def replace_qwen_2_with_mixed_modality_forward(use_liger=True):
     if use_liger:
@@ -103,10 +100,16 @@ def qwen_2_mixed_modality_forward_with_flce(
         if attention_mask is not None:
             attention_mask = attention_mask.to(inputs_embeds.device)
 
-    # if we get 4D attention mask we cannot calculate rope deltas anymore. TODO @raushan fixme
+    # A fresh batch needs its own visual grid, even when a previous forward set rope_deltas.
     if position_ids is None and (attention_mask is None or attention_mask.ndim == 2):
         # calculate RoPE index once per generation in the pre-fill stage only
-        if (cache_position is not None and cache_position[0] == 0) or self.rope_deltas is None:
+        if (
+            self.training
+            or past_key_values is None
+            or cache_position is None
+            or cache_position[0] == 0
+            or self.rope_deltas is None
+        ):
             position_ids, rope_deltas = self.get_rope_index(
                 input_ids, image_grid_thw, video_grid_thw, attention_mask
             )
@@ -147,6 +150,7 @@ def qwen_2_mixed_modality_forward_with_flce(
         shift_hidden_states = shift_hidden_states.view(-1, self.config.hidden_size)
         shift_labels = shift_labels.view(-1)
 
+        from liger_kernel.transformers.fused_linear_cross_entropy import LigerFusedLinearCrossEntropyLoss
         lce = LigerFusedLinearCrossEntropyLoss()
         loss = lce(self.lm_head.weight, shift_hidden_states, shift_labels)
     else:
@@ -260,10 +264,16 @@ def qwen_2_mixed_modality_forward(
         if attention_mask is not None:
             attention_mask = attention_mask.to(inputs_embeds.device)
 
-    # if we get 4D attention mask we cannot calculate rope deltas anymore. TODO @raushan fixme
+    # A fresh batch needs its own visual grid, even when a previous forward set rope_deltas.
     if position_ids is None and (attention_mask is None or attention_mask.ndim == 2):
         # calculate RoPE index once per generation in the pre-fill stage only
-        if (cache_position is not None and cache_position[0] == 0) or self.rope_deltas is None:
+        if (
+            self.training
+            or past_key_values is None
+            or cache_position is None
+            or cache_position[0] == 0
+            or self.rope_deltas is None
+        ):
             position_ids, rope_deltas = self.get_rope_index(
                 input_ids, image_grid_thw, video_grid_thw, attention_mask
             )
@@ -404,10 +414,16 @@ def qwen2_5_mixed_modality_forward_with_flce(
         if attention_mask is not None:
             attention_mask = attention_mask.to(inputs_embeds.device)
 
-    # if we get 4D attention mask we cannot calculate rope deltas anymore. TODO @raushan fixme
+    # A fresh batch needs its own visual grid, even when a previous forward set rope_deltas.
     if position_ids is None and (attention_mask is None or attention_mask.ndim == 2):
         # calculate RoPE index once per generation in the pre-fill stage only
-        if (cache_position is not None and cache_position[0] == 0) or self.rope_deltas is None:
+        if (
+            self.training
+            or past_key_values is None
+            or cache_position is None
+            or cache_position[0] == 0
+            or self.rope_deltas is None
+        ):
             position_ids, rope_deltas = self.get_rope_index(
                 input_ids,
                 image_grid_thw,
@@ -457,6 +473,7 @@ def qwen2_5_mixed_modality_forward_with_flce(
         shift_hidden_states = shift_hidden_states.view(-1, self.config.hidden_size)
         shift_labels = shift_labels.view(-1)
 
+        from liger_kernel.transformers.fused_linear_cross_entropy import LigerFusedLinearCrossEntropyLoss
         lce = LigerFusedLinearCrossEntropyLoss()
         loss = lce(self.lm_head.weight, shift_hidden_states, shift_labels)
     else:
@@ -572,10 +589,16 @@ def qwen2_5_mixed_modality_forward(
         if attention_mask is not None:
             attention_mask = attention_mask.to(inputs_embeds.device)
 
-    # if we get 4D attention mask we cannot calculate rope deltas anymore. TODO @raushan fixme
+    # A fresh batch needs its own visual grid, even when a previous forward set rope_deltas.
     if position_ids is None and (attention_mask is None or attention_mask.ndim == 2):
         # calculate RoPE index once per generation in the pre-fill stage only
-        if (cache_position is not None and cache_position[0] == 0) or self.rope_deltas is None:
+        if (
+            self.training
+            or past_key_values is None
+            or cache_position is None
+            or cache_position[0] == 0
+            or self.rope_deltas is None
+        ):
             position_ids, rope_deltas = self.get_rope_index(
                 input_ids,
                 image_grid_thw,

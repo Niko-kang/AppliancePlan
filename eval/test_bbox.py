@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+from grounding import grounding_summary
 from PIL import Image, ImageDraw
 from runtime import main, process_images
 from tqdm import tqdm
@@ -103,6 +104,22 @@ def reverse_convert_points_to_original(
 
 
 def parse_coordinates_from_text(text):
+    """Require finite, consistently shaped geometry. Reject inverted or empty boxes."""
+    coords, kind = _parse_coordinates(text)
+    width = 4 if kind == "bbox" else 2
+    if not coords or any(
+        len(c) != width or not all(map(math.isfinite, c)) for c in coords
+    ):
+        return None, None
+    if kind == "bbox":
+        x1, y1, x2, y2 = coords[0]
+        if x1 >= x2 or y1 >= y2:
+            return None, None
+        return [coords[0]], kind
+    return coords, kind
+
+
+def _parse_coordinates(text):
     """Extract boxes or points from model output."""
     coordinates = []
     coord_type = None  # 'points' or 'bbox'
@@ -254,19 +271,11 @@ def calculate_mask_accuracy(pred_points, mask_path, orig_height=None, orig_width
 
         mask_height, mask_width = mask.shape
 
-        is_normalized = False
-        if orig_height and orig_width:
-            is_normalized = all(0 <= x <= 1 and 0 <= y <= 1 for x, y in pred_points)
-
+        # Points have already been converted to source pixels. Scale to the mask grid.
         correct_count = 0
-
         for x, y in pred_points:
-            if is_normalized and orig_height and orig_width:
-                x = int(round(x * orig_width))
-                y = int(round(y * orig_height))
-            else:
-                x = int(round(x))
-                y = int(round(y))
+            x = int(x * mask_width / (orig_width or mask_width))
+            y = int(y * mask_height / (orig_height or mask_height))
 
             if 0 <= x < mask_width and 0 <= y < mask_height:
                 if mask[y, x] > 0.5:
@@ -433,23 +442,12 @@ def run_bbox_inference(
 
     sampling_params = SamplingParams(
         temperature=0.0,
-        top_p=0.001,
+        logprobs=1,
         max_tokens=max_new_tokens,
         stop_token_ids=[processor.tokenizer.eos_token_id],
     )
 
     results = []
-    total = 0
-
-    bbox_stats = {"valid": 0, "iou_sum": 0.0, "dist_sum": 0.0, "above_05": 0}
-    points_stats = {
-        "valid": 0,
-        "dist_sum": 0.0,
-        "hit_sum": 0.0,
-        "mask_accuracy_sum": 0.0,
-        "mask_valid": 0,
-    }
-
     sample_id = 0
     for i, sample in enumerate(tqdm(test_data, desc="Coordinate Inference")):
         try:
@@ -457,15 +455,6 @@ def run_bbox_inference(
 
             gt_text = sample["conversations"][1]["value"]
             gt_coords, gt_coord_type = parse_coordinates_from_text(gt_text)
-
-            if not gt_coords:
-                try:
-                    gt_json = json.loads(gt_text)
-                    if isinstance(gt_json, dict) and "bbox_2d" in gt_json:
-                        gt_coords = [gt_json["bbox_2d"]]
-                        gt_coord_type = "bbox"
-                except Exception:
-                    pass
 
             img_paths = sample.get("image", [])
             if isinstance(img_paths, str):
@@ -498,90 +487,51 @@ def run_bbox_inference(
             orig_width, orig_height = images[-1].size
             new_height, new_width = smart_resize(orig_height, orig_width)
 
-            reference_coords = gt_coords
-            metrics = {}
-            coord_type = gt_coord_type or pred_coord_type
-            if pred_coords and gt_coords and coord_type:
-                if (
-                    pred_coord_type
-                    and gt_coord_type
-                    and pred_coord_type != gt_coord_type
-                ):
-                    logger.warning(
-                        f"Sample {i}: Coord type mismatch (pred: {pred_coord_type}, gt: {gt_coord_type})"
+            # Compare boxes on their common annotation grid, before display rounding.
+            coord_type = gt_coord_type
+            if pred_coord_type != gt_coord_type:
+                pred_coords = None
+            metrics = {"type": coord_type, "valid_prediction": bool(pred_coords)}
+            dims = (orig_height, orig_width, new_height, new_width)
+            if coord_type == "bbox":
+                metrics["iou"] = (
+                    calculate_iou(pred_coords[0], gt_coords[0]) if pred_coords else 0.0
+                )
+                gt_coords = [reverse_convert_to_original_format(gt_coords[0], *dims)]
+                if pred_coords:
+                    pred_coords = [
+                        reverse_convert_to_original_format(pred_coords[0], *dims)
+                    ]
+                    metrics["center_distance"] = center_distance(
+                        gt_coords[0], pred_coords[0]
                     )
-                    pred_coords = None
-                    gt_coords = reference_coords
-                else:
-                    if pred_coord_type == "bbox":
-                        pred_bbox = reverse_convert_to_original_format(
-                            pred_coords[0],
-                            orig_height,
-                            orig_width,
-                            new_height,
-                            new_width,
-                        )
-                        gt_bbox = reverse_convert_to_original_format(
-                            gt_coords[0], orig_height, orig_width, new_height, new_width
-                        )
-                        if pred_bbox and gt_bbox:
-                            iou = calculate_iou(pred_bbox, gt_bbox)
-                            dist = center_distance(gt_bbox, pred_bbox)
-                            metrics = {
-                                "iou": iou,
-                                "center_distance": dist,
-                                "type": "bbox",
-                            }
-                            bbox_stats["valid"] += 1
-                            bbox_stats["iou_sum"] += iou
-                            bbox_stats["dist_sum"] += dist
-                            if iou >= 0.5:
-                                bbox_stats["above_05"] += 1
-                            pred_coords = [pred_bbox]
-                            gt_coords = [gt_bbox]
-                        else:
-                            pred_coords = None
-                            gt_coords = reference_coords
-                    elif pred_coord_type == "points":
-                        pred_points = reverse_convert_points_to_original(
-                            pred_coords, orig_height, orig_width, new_height, new_width
-                        )
-                        gt_points = reverse_convert_points_to_original(
-                            gt_coords, orig_height, orig_width, new_height, new_width
-                        )
-                        if pred_points and gt_points:
-                            point_metrics = evaluate_points(
-                                pred_points,
-                                gt_points,
-                                mask_path=mask_path,
-                                orig_height=orig_height,
-                                orig_width=orig_width,
-                            )
-                            metrics = {**point_metrics, "type": "points"}
-                            points_stats["valid"] += 1
-                            if point_metrics["avg_distance"] is not None:
-                                points_stats["dist_sum"] += point_metrics[
-                                    "avg_distance"
-                                ]
-                                points_stats["hit_sum"] += point_metrics["hit_rate"]
+            else:
+                gt_coords = reverse_convert_points_to_original(gt_coords, *dims)
+                pred_coords = reverse_convert_points_to_original(pred_coords, *dims)
+                metrics.update(
+                    evaluate_points(
+                        pred_coords,
+                        gt_coords,
+                        mask_path=mask_path,
+                        orig_height=orig_height,
+                        orig_width=orig_width,
+                    )
+                )
 
-                            if point_metrics.get("mask_accuracy") is not None:
-                                points_stats["mask_accuracy_sum"] += point_metrics[
-                                    "mask_accuracy"
-                                ]
-                                points_stats["mask_valid"] += 1
-                            pred_coords = pred_points
-                            gt_coords = gt_points
-                        else:
-                            pred_coords = None
-                            gt_coords = reference_coords
-
-            total += 1
-
+            completion = outputs[0].outputs[0]
+            logprob = getattr(completion, "cumulative_logprob", None)
+            tokens = getattr(completion, "token_ids", None)
+            confidence = (
+                logprob / len(tokens)
+                if tokens and logprob is not None and math.isfinite(logprob)
+                else None
+            )
             res = {
                 "id": sample.get("id", sample_id),
                 "question": question,
                 "answer_raw": pred_text,
+                "part_name": sample.get("part_name"),
+                "confidence": confidence,
                 "coord_type": gt_coord_type,
                 "pred_coords": pred_coords,
                 "gt_coords": gt_coords,
@@ -612,58 +562,9 @@ def run_bbox_inference(
         for r in results:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
-    txt_file = output_file.replace(".jsonl", ".txt")
-    with open(txt_file, "w", encoding="utf-8") as f:
-        f.write(f"Total samples: {total}\n\n")
-
-        f.write("=== BBox Evaluation ===\n")
-        f.write(f"Valid bbox pairs: {bbox_stats['valid']}\n")
-        if bbox_stats["valid"] > 0:
-            f.write(f"Average IoU: {bbox_stats['iou_sum']/bbox_stats['valid']:.4f}\n")
-            f.write(
-                f"Average center distance: {bbox_stats['dist_sum']/bbox_stats['valid']:.2f} px\n"
-            )
-            f.write(
-                f"IoU >= 0.5 ratio: {bbox_stats['above_05']}/{bbox_stats['valid']} ({bbox_stats['above_05']/bbox_stats['valid']:.2%})\n"
-            )
-        else:
-            f.write("No valid bbox pairs\n")
-
-        f.write("\n=== Points Evaluation ===\n")
-        f.write(f"Valid points pairs: {points_stats['valid']}\n")
-        if points_stats["valid"] > 0:
-            f.write(
-                f"Average point distance: {points_stats['dist_sum']/points_stats['valid']:.2f} px\n"
-            )
-            f.write(
-                f"Average hit rate: {points_stats['hit_sum']/points_stats['valid']:.2%}\n"
-            )
-
-            if points_stats.get("mask_valid", 0) > 0:
-                mask_acc = (
-                    points_stats["mask_accuracy_sum"] / points_stats["mask_valid"]
-                )
-                f.write(
-                    f"Mask accuracy: {mask_acc:.4f} ({points_stats['mask_valid']}/{points_stats['valid']} samples with mask)\n"
-                )
-        else:
-            f.write("No valid points pairs\n")
-
-    logger.info(f"Saved results to {output_file}")
-    if bbox_stats["valid"] > 0:
-        logger.info(
-            f"BBox - Average IoU: {bbox_stats['iou_sum']/bbox_stats['valid']:.4f}"
-        )
-    if points_stats["valid"] > 0:
-        logger.info(
-            f"Points - Average distance: {points_stats['dist_sum']/points_stats['valid']:.2f} px, Hit rate: {points_stats['hit_sum']/points_stats['valid']:.2%}"
-        )
-        if points_stats.get("mask_valid", 0) > 0:
-            mask_acc = points_stats["mask_accuracy_sum"] / points_stats["mask_valid"]
-            logger.info(
-                f"Points - Mask accuracy: {mask_acc:.4f} ({points_stats['mask_valid']}/{points_stats['valid']} samples)"
-            )
-
+    summary = grounding_summary(results)
+    Path(output_file).with_suffix(".txt").write_text(summary, encoding="utf-8")
+    logger.info("Saved results to %s\n%s", output_file, summary)
     return results
 
 

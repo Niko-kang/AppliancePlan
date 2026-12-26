@@ -4,10 +4,10 @@
 
 import json
 import logging
-import re
 from datetime import datetime
 from pathlib import Path
 
+from actions import score_correction
 from runtime import main, process_images
 from tqdm import tqdm
 
@@ -29,86 +29,6 @@ def extract_file_info(filename):
         language = parts[2] if len(parts) > 2 else "en"
         return code, appliance_type, language
     return filename, "unknown", "en"
-
-
-def parse_plan(plan_text: str):
-    """Parse action names and arguments."""
-    pattern = r"([A-Za-z]+)\(([^)]*)\)"
-    actions = []
-    for name, params in re.findall(pattern, plan_text):
-        params = [p.strip() for p in params.split(",") if p.strip()]
-        actions.append((name.strip(), params))
-    return actions
-
-
-def compare_action_params(pred_action, gt_action):
-    pred_name = pred_action[0].strip().lower()
-    gt_name = gt_action[0].strip().lower()
-    if pred_name != gt_name:
-        return False
-
-    pred_params = [re.sub(r"\s+", "", p.strip()).lower() for p in pred_action[1]]
-    gt_params = [re.sub(r"\s+", "", p.strip()).lower() for p in gt_action[1]]
-
-    if len(pred_params) != len(gt_params):
-        return False
-
-    if len(gt_params) in (0, 1):
-        return pred_params == gt_params
-
-    if len(gt_params) == 2:
-        return pred_params == gt_params
-
-    # The benchmark ignores the intermediate argument of three-argument actions.
-    if len(gt_params) == 3:
-        return pred_params[0] == gt_params[0] and pred_params[2] == gt_params[2]
-
-    return pred_params == gt_params
-
-
-def exact_match_by_actions(pred_actions, gt_actions):
-    if len(pred_actions) != len(gt_actions):
-        return False
-
-    for pred_action, gt_action in zip(pred_actions, gt_actions):
-        if not compare_action_params(pred_action, gt_action):
-            return False
-
-    return True
-
-
-def step_by_step_match(pred_actions, gt_actions):
-    if not pred_actions or not gt_actions:
-        return 0.0
-
-    min_len = min(len(pred_actions), len(gt_actions))
-    correct_count = 0
-
-    for i in range(min_len):
-        if compare_action_params(pred_actions[i], gt_actions[i]):
-            correct_count += 1
-        else:
-            break
-
-    return correct_count / len(gt_actions) if gt_actions else 0.0
-
-
-def score_plan(predicted: str, ground_truth: str) -> dict:
-    """Compute exact and partial action scores."""
-    if not predicted or not ground_truth:
-        return {"exact_match": 0.0, "step_match": 0.0}
-
-    pred_actions = parse_plan(predicted)
-    gt_actions = parse_plan(ground_truth)
-
-    if not pred_actions or not gt_actions:
-        return {"exact_match": 0.0, "step_match": 0.0}
-
-    exact_match = 1.0 if exact_match_by_actions(pred_actions, gt_actions) else 0.0
-
-    step_match = step_by_step_match(pred_actions, gt_actions)
-
-    return {"exact_match": exact_match, "step_match": step_match}
 
 
 def test_totally_same(input_jsonl):
@@ -134,7 +54,7 @@ def test_totally_same(input_jsonl):
             pred = data.get("answer", "").strip()
             gt = data.get("Ground Truth", "").strip().lower()
 
-            scores = score_plan(pred, gt)
+            scores = score_correction(pred, gt)
 
             exact = 1.0 if scores.get("exact_match", 0.0) == 1.0 else 0.0
             step = float(scores.get("step_match", 0.0))
@@ -165,6 +85,7 @@ def test_totally_same(input_jsonl):
 
     txt_path = input_jsonl.with_suffix(".txt")
     with txt_path.open("w", encoding="utf-8") as ft:
+        ft.write(f"Offline next-action accuracy: {exact_acc:.6f}\n")
         ft.write(f"Total: {total}\n")
         ft.write(f"Exact Match Accuracy: {exact_acc:.4f}\n")
         ft.write(f"Step Match Accuracy:  {step_acc:.4f}\n\n")
@@ -255,15 +176,6 @@ def run_close_loop_inference(
 
             if outputs and len(outputs) > 0:
                 generated_text = outputs[0].outputs[0].text.strip().lower()
-
-                if "\n" in generated_text:
-                    generated_text = generated_text.split("\n")[0].strip()
-
-                pred_actions = parse_plan(generated_text)
-                if pred_actions:
-                    first_action = pred_actions[0]
-                    first_step = f"{first_action[0]}({', '.join(first_action[1])})"
-                    generated_text = first_step
 
                 result = {
                     "id": sample.get("id", ""),

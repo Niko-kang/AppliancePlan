@@ -13,8 +13,8 @@ logger = logging.getLogger(__name__)
 SUMMARY_FILE_NAME = "bbox_summary_report.txt"
 
 
-def collect_random_quarter(enhancement_dir):
-    """Sample one quarter of the examples from each pool file."""
+def collect_random_half(enhancement_dir):
+    """Sample half of the examples from each pool file."""
     collected = []
 
     if not os.path.exists(enhancement_dir):
@@ -33,7 +33,7 @@ def collect_random_quarter(enhancement_dir):
 
     rng = random.Random(42)
 
-    logger.info(f"Sampling one quarter of each of {len(json_files)} files")
+    logger.info(f"Sampling half of each of {len(json_files)} files")
 
     for json_file in json_files:
         try:
@@ -43,9 +43,11 @@ def collect_random_quarter(enhancement_dir):
                     content = [content]
                 if not content:
                     continue
-                quarter = max(1, len(content) // 2)
+                sample_size = max(1, len(content) // 2)
                 subset = (
-                    rng.sample(content, quarter) if quarter < len(content) else content
+                    rng.sample(content, sample_size)
+                    if sample_size < len(content)
+                    else content
                 )
                 collected.extend(subset)
                 logger.info(
@@ -85,17 +87,22 @@ def process_error_results(result_dir, iteration_dir):
     logger.info(f"Using report {summary_file}")
 
     average_iou = None
+    all_boxes_mean = None
 
     with summary_file.open("r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
-            if line.startswith("Average IoU"):
+            if line.startswith("Mean IoU over all box samples"):
+                all_boxes_mean = float(line.rsplit(":", 1)[-1])
+            if line.startswith("Average IoU:"):
                 try:
                     average_iou = float(line.split(":")[1])
                 except ValueError:
                     logger.warning(f"Cannot parse average IoU: {line}")
-                break
 
+    # Legacy reports listed a valid-only average before the all-sample metric.
+    if all_boxes_mean is not None:
+        average_iou = all_boxes_mean
     if average_iou is None:
         logger.warning("Missing average IoU, skipping augmentation")
         return []
@@ -107,7 +114,7 @@ def process_error_results(result_dir, iteration_dir):
         return []
 
     logger.info("Average IoU below 0.5, sampling additional data")
-    return collect_random_quarter(enhancement_dir)
+    return collect_random_half(enhancement_dir)
 
 
 def main():

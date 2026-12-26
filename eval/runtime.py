@@ -10,6 +10,8 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+from actions import parse_plan
+
 MODULES = {
     "plan": "test",
     "bbox": "test_bbox",
@@ -125,7 +127,9 @@ def run_worker(task, args, gpu, paths):
                     language=language,
                 )
             if any(
-                not module.parse_plan(row["conversations"][1]["value"]) for row in rows
+                not (actions := parse_plan(row["conversations"][1]["value"]))
+                or (task == "close_loop" and len(actions) != 1)
+                for row in rows
             ):
                 raise ValueError(
                     f"{path}: expected an action reference such as press(power)"

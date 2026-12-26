@@ -127,9 +127,10 @@ class ReleaseTest(unittest.TestCase):
         summary = (self.tmp / "bbox_summary_report.txt").read_text()
         for line in (
             "Valid bbox pairs: 2",
-            "Average IoU: 0.5000",
+            "Average IoU: 0.3333",
+            "Valid-only IoU: 0.5000",
             "Point samples: 1",
-            "Unscored bbox samples: 1",
+            "Invalid predictions (IoU = 0): 1",
         ):
             self.assertIn(line, summary)
         path.write_text("{")
@@ -190,11 +191,11 @@ class ReleaseTest(unittest.TestCase):
     def test_action_comparison(self):
         from test import score_plan
 
-        from test_close_loop import compare_action_params
+        from actions import compare_action_params
 
         scores = score_plan("press(power)\nwait(1)", "press(power)\nwait(2)")
         self.assertEqual(scores, {"exact_match": 0.0, "step_match": 0.5})
-        self.assertTrue(
+        self.assertFalse(
             compare_action_params(
                 ("move", ["cup", "a", "b"]), ("move", ["cup", "c", "b"])
             )
@@ -272,7 +273,7 @@ class AutoProcessor:
     def from_pretrained(cls, name):
         return cls()
     def apply_chat_template(self, messages, **options):
-        return messages[0]["content"][0]["text"]
+        return next(part["text"] for part in messages[0]["content"] if "text" in part)
 """
         )
         (self.tmp / "vllm.py").write_text(
@@ -289,6 +290,19 @@ class LLM:
         return [SimpleNamespace(outputs=[SimpleNamespace(text=inputs[0]["prompt"])])]
 """
         )
+        self.env["CUDA_VISIBLE_DEVICES"] = "3"
+        demo = self.run_cli(
+            sys.executable,
+            ROOT / "eval/demo.py",
+            "--model_name",
+            "org/model",
+            "--image",
+            self.image,
+            "--task",
+            "press(power)",
+        )
+        self.assertIn("press(power)", demo)
+        self.env["CUDA_VISIBLE_DEVICES"] = "3,5"
         output = self.tmp / "output"
         args = [
             "bash",

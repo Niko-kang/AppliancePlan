@@ -21,7 +21,7 @@ How can a robot use an unfamiliar appliance by reading its manual? **AppliancePl
 
 **MAGE** builds a hierarchical graph of appliance parts, states and actions from each manual. The resulting **UseAppliance** dataset covers 22 categories with more than 89,000 part boxes, 53,000 task–plan pairs and 33,000 recovery steps. This repository contains the training and offline evaluation code, format examples and tests. The MAGE collection pipeline, benchmark splits and robot controller are separate from this release.
 
-[Quick start](#quick-start) · [Data and weights](#data-and-weights) · [Evaluation](#evaluation) · [Training](#training) · [Citation](#citation)
+[Quick start](#quick-start) · [Data and weights](#data-and-weights) · [Demo](#demo) · [Evaluation](#evaluation) · [Training](#training) · [Citation](#citation)
 
 ## Results
 
@@ -49,9 +49,9 @@ export WORK_ROOT="$(dirname "$REPO_ROOT")/Flywheel_Train"
 python tools/merge_train_data.py --input_dir examples --output_file "$WORK_ROOT/examples.json"
 ```
 
-Expect `3 files -> 3 samples`. The example images are placeholders. See the [annotation guide](examples/DATA_FORMAT.md) for the reference format expected by each evaluator.
+Expect `3 files -> 3 samples`. The three format examples use placeholders. The [inference demo](#demo) includes a real appliance photograph. See the [annotation guide](examples/DATA_FORMAT.md) for the reference format expected by each evaluator.
 
-To run the CPU regression tests, install the small test dependencies. The tests simulate model generation and the DeepSpeed launcher.
+To run the CPU regression tests, install the small test dependencies. The tests simulate vLLM generation and the DeepSpeed launcher. [CI](.github/workflows/ci.yml) additionally runs tiny, randomly initialized Qwen2-VL and Qwen2.5-VL networks on CPU when PyTorch and Transformers 4.49.0 are installed.
 
 ```bash
 python -m pip install numpy pillow tqdm
@@ -84,7 +84,7 @@ tar -xf "$IMAGE_PATH/images.tar" -C "$IMAGE_PATH"
 
 Check that the training annotations are under `$IMAGE_PATH/Train_data` and that relative image paths resolve under `$IMAGE_PATH`. Provide held-out task annotations separately for benchmark evaluation.
 
-## Evaluation
+## Demo
 
 Use a Linux machine with NVIDIA GPUs. Each worker loads one copy of the model. Use separate environments for inference and training. See [environment and distributed setup](docs/ENVIRONMENT.md) for details.
 
@@ -94,6 +94,18 @@ conda activate flywheel-infer
 python -m pip install -r requirements-infer.txt
 export INFER_PYTHON="$(command -v python)"
 ```
+
+Run one prediction using the [espresso machine and panel diagram](examples/images/espresso.jpg) from our [public robot demonstration](https://github.com/Niko-kang/UseAppliance/blob/48fc982c3c2fa1aa369c95cfcd1b55311c96ac77/assets/videos/robot-touch-poster.jpg). The command prints a model-generated plan. Only a checkpoint and the inference environment are needed.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python eval/demo.py --model_name "$MODEL_PATH"
+```
+
+For your own task, add `--image observation.jpg --manual page.png --task "Your instruction"`. Repeat `--manual` for multiple pages. Add `--interactive` to enter executed actions and new observation paths for sequential corrections. The demo has no actuator interface.
+
+## Evaluation
+
+See the [evaluation protocol](docs/EVALUATION.md) for the mapping to paper metrics, execution logs and how to re-score older runs. Use the inference environment above.
 
 Point `EVAL_ROOT` to your held-out annotations. Pass only the tasks you have prepared. Use a fresh output directory for each run.
 
@@ -108,12 +120,14 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/run_all_evals_single_node.sh \
 
 | Output directory | Evaluator | What to inspect |
 | --- | --- | --- |
-| `plan/` | [Open-loop planning](eval/test.py) | Exact plan match and correct prefix length divided by reference length |
+| `plan/` | [Open-loop planning](eval/test.py) | Task success and mean fraction of reference steps correct at matching positions |
 | `bbox/` | [Part grounding](eval/test_bbox.py) | IoU, center distance, point hits and overlays |
 | `keypage/` | [Manual page classification](eval/test_keypage.py) | Accuracy, precision, recall, F1 and confusion matrix |
-| `close_loop/` | [Closed-loop adjustment](eval/test_close_loop.py) | First predicted action against a corrective action reference |
+| `close_loop/` | [Closed-loop adjustment](eval/test_close_loop.py) | Strict offline next-action match across all arguments |
 
-Each task writes prediction shards, a merged JSONL file and a text report. Grounding reports distinguish valid box pairs from unscored samples. The fraction of boxes at IoU ≥ 0.5 is a threshold hit rate, distinct from the paper's mAP. The key-page evaluator is an auxiliary diagnostic.
+Each task writes prediction shards, a merged JSONL file and a text report. Grounding reports distinguish valid box pairs from unscored samples. Invalid boxes contribute zero to mean IoU. Threshold hit rate and optional confidence-ranked diagnostic mAP are reported separately. The paper’s exact mAP ranking convention is unspecified in the public benchmark. The key-page evaluator is an auxiliary diagnostic.
+
+[Execution metrics](eval/execution.py) use observed simulator or robot outcomes to calculate task completion, success and step-wise correction success. See the [log format](docs/EVALUATION.md#closed-loop-and-sequential-runs).
 
 ## Training
 

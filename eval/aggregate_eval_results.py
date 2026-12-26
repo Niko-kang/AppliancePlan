@@ -2,10 +2,9 @@
 """Merge prediction shards from a single task and compute its metrics."""
 import argparse
 import json
-import math
 from pathlib import Path
-from statistics import mean
 
+from grounding import grounding_summary
 from runtime import MODULES, input_files
 
 
@@ -59,65 +58,19 @@ def read_results(directory, test_data_path, task=None):
 
 
 def report_grounding(rows, directory):
-    boxes, distances, hits, point_distances, masks = [], [], [], [], []
-    box_count = 0
-    for row in rows:
-        metrics = row.get("metrics") or {}
-        if (row.get("coord_type") or metrics.get("type")) == "points":
-            for key, values in (
-                ("hit_rate", hits),
-                ("avg_distance", point_distances),
-                ("mask_accuracy", masks),
-            ):
-                if metrics.get(key) is not None:
-                    values.append(metrics[key])
-            continue
-        box_count += 1
-        iou = metrics.get("iou", row.get("IoU"))
-        if iou is None or not (row.get("gt_coords") or row.get("gt_bbox")):
-            continue
-        if not 0 <= iou <= 1:
-            raise ValueError(f"Invalid IoU: {iou}")
-        boxes.append(iou)
-        distance = metrics.get("center_distance", row.get("center_distance"))
-        if distance is not None and math.isfinite(distance):
-            distances.append(distance)
-    lines = [
-        "Grounding evaluation",
-        f"Total samples: {len(rows)}",
-        f"Valid bbox pairs: {len(boxes)}",
-        f"Unscored bbox samples: {box_count-len(boxes)}",
-        f"Point samples: {len(rows)-box_count}",
-    ]
-    if boxes:
-        above = sum(iou >= 0.5 for iou in boxes)
-        lines += [
-            f"Average IoU: {mean(boxes):.4f}",
-            f"IoU >= 0.5 ratio: {above}/{len(boxes)} ({above/len(boxes):.2%})",
-        ]
-    if box_count:
-        lines.append(
-            f"Mean IoU over all box samples (unscored = 0): {sum(boxes)/box_count:.4f}"
-        )
-    if distances:
-        lines.append(f"Average center distance: {mean(distances):.2f} px")
-    for label, values in (
-        ("Point hit rate", hits),
-        ("Point distance (px)", point_distances),
-        ("Mask accuracy", masks),
-    ):
-        if values:
-            lines.append(f"{label}: {mean(values):.4f} ({len(values)} samples)")
-    (directory / "bbox_summary_report.txt").write_text(
-        "\n".join(lines) + "\n", encoding="utf-8"
-    )
-    print("\n".join(lines))
+    summary = grounding_summary(rows)
+    (directory / "bbox_summary_report.txt").write_text(summary, encoding="utf-8")
+    print(summary)
 
 
 def aggregate(test_script, result_dir, test_data_path="", model_name="", root_path=""):
     directory = Path(result_dir)
     task = next(k for k, v in MODULES.items() if test_script == v + ".py")
     rows = read_results(directory, test_data_path, task)
+    if task == "keypage":
+        from test_keypage import classify_result
+
+        rows = [classify_result(row) for row in rows]
     merged = directory / f"merged_{task}_results.jsonl"
     with merged.open("w", encoding="utf-8") as out:
         for row in rows:

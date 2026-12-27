@@ -17,6 +17,10 @@ Xiaoqi Li, Haolin Yang, Dongjiang Li, Hui Shen, Hao Dong<sup>†</sup>
 
 How can a robot use an unfamiliar appliance by reading its manual? **AppliancePlan** takes manual pages, visual observations and a task instruction as input. A single Qwen2.5-VL-7B model locates controls, predicts a sequence of actions and adjusts the next action when the observed state differs from the plan.
 
+![A robot turns a microwave dial to a target angle and operates a touch panel.](docs/paper/controls.jpg)
+
+*Dial and touch-panel control ([Figure 1, top rows](docs/paper/AppliancePlan_MM26.pdf#page=2)).*
+
 [Download weights](#download-weights) | [Evaluation](#evaluation) | [Citation](#citation)
 
 ## Download weights
@@ -69,6 +73,12 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/run_all_evals_single_node.sh \
 ### Inspect predictions and metrics
 
 Each task directory contains prediction shards, a merged JSONL file and a text report. See the [evaluation protocol](docs/EVALUATION.md) for metric definitions and instructions for re-scoring saved predictions.
+
+### Sequential evaluation
+
+![A robot revises its next action after a person opens an appliance door or presses a button.](docs/paper/adjustments.jpg)
+
+*The robot updates its plan after an unexpected door or button interaction ([Figure 1, bottom rows](docs/paper/AppliancePlan_MM26.pdf#page=2)).*
 
 For sequential evaluation, [execution metrics](eval/execution.py) require observed outcomes from a simulator or robot. Record each episode in the [execution log format](docs/EVALUATION.md#closed-loop-and-sequential-runs), then run the following command.
 

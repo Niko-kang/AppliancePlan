@@ -1,6 +1,6 @@
 # Evaluation protocol
 
-[AppliancePlan, Section 6.2.1](https://arxiv.org/html/2608.15863v1#S6.SS2.SSS1) defines the tracks. [RealAppliance, Section 4.1](https://arxiv.org/abs/2512.00287) defines the underlying tasks. For details such as normalization and denominators we use the [public benchmark revision fb7bd3c](https://github.com/gaoyz1235/RealAppliance/tree/fb7bd3c6ad7e26472d89719efe55d281cff8c528). Published results in the README are quoted from the paper. Running the bundled examples cannot reproduce those numbers.
+[AppliancePlan, Section 6.2.1](https://arxiv.org/html/2608.15863v1#S6.SS2.SSS1) defines the tracks. [RealAppliance, Section 4.1](https://arxiv.org/abs/2512.00287) defines the underlying tasks. For details such as normalization and denominators we use the [public benchmark revision fb7bd3c](https://github.com/gaoyz1235/RealAppliance/tree/fb7bd3c6ad7e26472d89719efe55d281cff8c528).
 
 ## Open-loop planning
 
